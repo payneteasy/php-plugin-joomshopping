@@ -69,6 +69,22 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
         {
             case 'start':
             {
+                $this->loadPaymentStatus($order);
+
+                // Only an order waiting for payment starts a sale: an order that is paid
+                // or processing gets no payment form again
+                if ($order->order_status != $paymentConfig['transaction_pending_status'])
+                {
+                    $this->showError(_JSHOP_PAYNETEASY_PENDING_STATUS_ERROR);
+                    break;
+                }
+
+                if (in_array($order->transaction_status, array('approved', 'processing'), true))
+                {
+                    $this->showPaymentStatusUpdater($order);
+                    break;
+                }
+
                 $this->startSale($paymentConfig, $order);
                 $this->showPaymentStatusUpdater($order);
                 break;
@@ -129,39 +145,5 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
     public function getDisplayNameParams()
     {
         return array();
-    }
-
-    /**
-     * {@inheritdoc}
-     *
-     * JoomShopping stores the payment form fields (card number, CVV) in the
-     * order and in the session. The sale request reads them from the loaded
-     * order object, so the saved copies are erased before the request:
-     * on an error the request ends with a redirect and nothing runs after it.
-     */
-    protected function startSale($paymentConfig, jshopOrder $order)
-    {
-        $this->forgetCardData($order);
-
-        return parent::startSale($paymentConfig, $order);
-    }
-
-    /**
-     * Remove card data saved with the order
-     *
-     * @param       jshopOrder      $order      Joomla order
-     */
-    protected function forgetCardData(jshopOrder $order)
-    {
-        $db = JFactory::getDbo();
-        $query = $db->getQuery(true)
-            ->update($db->quoteName('#__jshopping_orders'))
-            ->set($db->quoteName('payment_params') . ' = ' . $db->quote(''))
-            ->set($db->quoteName('payment_params_data') . ' = ' . $db->quote(''))
-            ->where($db->quoteName('order_id') . ' = ' . (int) $order->order_id);
-        $db->setQuery($query)->execute();
-
-        // The copy the checkout keeps to show the payment form again
-        JFactory::getSession()->set('pm_params', null);
     }
 }
