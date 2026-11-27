@@ -53,7 +53,7 @@ class GetCardInfoQuery extends Query
     /**
      * {@inheritdoc}
      */
-    protected function updatePaymentTransactionOnSuccess(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function updatePaymentTransactionOnSuccess(PaymentTransaction $paymentTransaction, Response $response)
     {
         $paymentTransaction
             ->getPayment()

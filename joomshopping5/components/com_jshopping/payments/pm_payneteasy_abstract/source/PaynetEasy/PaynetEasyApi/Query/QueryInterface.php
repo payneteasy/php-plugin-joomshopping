@@ -4,7 +4,6 @@ namespace PaynetEasy\PaynetEasyApi\Query;
 
 use PaynetEasy\PaynetEasyApi\PaymentData\PaymentTransaction;
 use PaynetEasy\PaynetEasyApi\Transport\Response;
-use PaynetEasy\PaynetEasyApi\Transport\Request;
 
 interface QueryInterface
 {
@@ -15,7 +14,7 @@ interface QueryInterface
      *
      * @return      Request                                         Request object
      */
-    public function createRequest(PaymentTransaction $paymentTransaction): Request;
+    public function createRequest(PaymentTransaction $paymentTransaction);
 
     /**
      * Process API gateway response and update payment transaction
@@ -23,5 +22,5 @@ interface QueryInterface
      * @param       PaymentTransaction      $paymentTransaction     Payment transaction for update
      * @param       Response                $response               API gateway response
      */
-    public function processResponse(PaymentTransaction $paymentTransaction, Response $response): Response;
+    public function processResponse(PaymentTransaction $paymentTransaction, Response $response);
 }

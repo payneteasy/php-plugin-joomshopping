@@ -76,7 +76,7 @@ abstract class Query implements QueryInterface
     /**
      * {@inheritdoc}
      */
-    public function createRequest(PaymentTransaction $paymentTransaction): Request
+    public function createRequest(PaymentTransaction $paymentTransaction)
     {
         try
         {
@@ -97,6 +97,7 @@ abstract class Query implements QueryInterface
         $request
             ->setApiMethod($this->apiMethod)
             ->setEndPoint($paymentTransaction->getQueryConfig()->getEndPoint())
+            ->setEndPointGroup($paymentTransaction->getQueryConfig()->getEndPointGroup())
             ->setGatewayUrl($paymentTransaction->getQueryConfig()->getGatewayUrl())
             ->setSignature($this->createSignature($paymentTransaction))
         ;
@@ -107,7 +108,7 @@ abstract class Query implements QueryInterface
     /**
      * {@inheritdoc}
      */
-    public function processResponse(PaymentTransaction $paymentTransaction, Response $response): Response
+    public function processResponse(PaymentTransaction $paymentTransaction, Response $response)
     {
         if(   $response->isProcessing()
            || $response->isApproved())
@@ -150,7 +151,7 @@ abstract class Query implements QueryInterface
      *
      * @param       PaymentTransaction      $paymentTransaction        Payment transaction for validation
      */
-    protected function validatePaymentTransaction(PaymentTransaction $paymentTransaction): void
+    protected function validatePaymentTransaction(PaymentTransaction $paymentTransaction)
     {
         $this->validateQueryConfig($paymentTransaction);
 
@@ -206,7 +207,7 @@ abstract class Query implements QueryInterface
      *
      * @return      Request                                         Request object
      */
-    protected function paymentTransactionToRequest(PaymentTransaction $paymentTransaction): Request
+    protected function paymentTransactionToRequest(PaymentTransaction $paymentTransaction)
     {
         $requestFields = array();
 
@@ -233,7 +234,7 @@ abstract class Query implements QueryInterface
      *
      * @return      string                                          Generated control code
      */
-    protected function createSignature(PaymentTransaction $paymentTransaction): string
+    protected function createSignature(PaymentTransaction $paymentTransaction)
     {
         $controlCode = '';
 
@@ -252,7 +253,7 @@ abstract class Query implements QueryInterface
      * @param       PaymentTransaction      $paymentTransaction     Payment transaction
      * @param       Response                $response               Response for validating
      */
-    protected function validateResponseOnSuccess(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function validateResponseOnSuccess(PaymentTransaction $paymentTransaction, Response $response)
     {
         if ($response->getType() !== static::$successResponseType)
         {
@@ -286,7 +287,7 @@ abstract class Query implements QueryInterface
      * @param       PaymentTransaction      $paymentTransaction     Payment transaction
      * @param       Response                $response               Response for validating
      */
-    protected function validateResponseOnError(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function validateResponseOnError(PaymentTransaction $paymentTransaction, Response $response)
     {
         $allowedTypes = array(static::$successResponseType, 'error', 'validation-error');
 
@@ -305,7 +306,7 @@ abstract class Query implements QueryInterface
      * @param       PaymentTransaction      $paymentTransaction     Payment transaction for updating
      * @param       Response                $response               Response for payment transaction updating
      */
-    protected function updatePaymentTransactionOnSuccess(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function updatePaymentTransactionOnSuccess(PaymentTransaction $paymentTransaction, Response $response)
     {
         $paymentTransaction->setStatus($response->getStatus());
         $this->setPaynetId($paymentTransaction, $response);
@@ -318,7 +319,7 @@ abstract class Query implements QueryInterface
      * @param       PaymentTransaction      $paymentTransaction     Payment transaction for updating
      * @param       Response                $response               Response for payment transaction updating
      */
-    protected function updatePaymentTransactionOnError(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function updatePaymentTransactionOnError(PaymentTransaction $paymentTransaction, Response $response)
     {
         if ($response->isDeclined())
         {
@@ -339,7 +340,7 @@ abstract class Query implements QueryInterface
      *
      * @throws      RuntimeException
      */
-    protected function validateQueryDefinition(): void
+    protected function validateQueryDefinition()
     {
         if (empty(static::$requestFieldsDefinition))
         {
@@ -369,11 +370,29 @@ abstract class Query implements QueryInterface
      *
      * @throws      RuntimeException                                Some query config property is empty
      */
-    protected function validateQueryConfig(PaymentTransaction $paymentTransaction): void
+    protected function validateQueryConfig(PaymentTransaction $paymentTransaction)
     {
-        if(strlen($paymentTransaction->getQueryConfig()->getSigningKey()) === 0)
+        $queryConfig = $paymentTransaction->getQueryConfig();
+
+        if(strlen($queryConfig->getSigningKey()) === 0)
         {
             throw new ValidationException("Property 'signingKey' does not defined in PaymentTransaction property 'queryConfig'");
+        }
+
+        if (strlen($queryConfig->getEndPoint()) == 0 && strlen($queryConfig->getEndPointGroup()) === 0)
+        {
+            throw new ValidationException(
+                "Properties 'endPont' and 'endPointGroup' do not defined in " .
+                "PaymentTransaction property 'queryConfig'. Set one of them."
+            );
+        }
+
+        if (strlen($queryConfig->getEndPoint()) > 0 && strlen($queryConfig->getEndPointGroup()) > 0)
+        {
+            throw new ValidationException(
+                "Property 'endPont' was set and property 'endPointGroup' was set in " .
+                "PaymentTransaction property 'queryConfig'. Set only one of them."
+            );
         }
     }
 
@@ -385,7 +404,7 @@ abstract class Query implements QueryInterface
      *
      * @throws ValidationException
      */
-    protected function validateClientId(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function validateClientId(PaymentTransaction $paymentTransaction, Response $response)
     {
         $paymentClientId  = $paymentTransaction->getPayment()->getClientId();
         $responseClientId = $response->getPaymentClientId();
@@ -404,7 +423,7 @@ abstract class Query implements QueryInterface
      * @param       PaymentTransaction      $paymentTransaction     Payment transaction
      * @param       Response                $response               Query response
      */
-    protected function setPaynetId(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function setPaynetId(PaymentTransaction $paymentTransaction, Response $response)
     {
         $responsePaynetId = $response->getPaymentPaynetId();
 

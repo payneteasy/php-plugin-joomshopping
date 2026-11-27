@@ -101,16 +101,6 @@ class Response extends ArrayObject
     }
 
     /**
-     * True if Response has url for redirect
-     *
-     * @return      boolean
-     */
-    public function hasRedirectTo()
-    {
-        return strlen($this->getRedirectTo()) > 0;
-    }
-    
-    /**
      * True if status update needed
      *
      * @return      boolean
@@ -216,16 +206,6 @@ class Response extends ArrayObject
         return $this->getValue('redirect-url');
     }
 
-    /**
-     * Get response redirect url
-     *
-     * @return      string
-     */
-    public function getRedirectTo()
-    {
-        return $this->getValue('redirect-to');
-    }
-    
     /**
      * Get response control code
      *
