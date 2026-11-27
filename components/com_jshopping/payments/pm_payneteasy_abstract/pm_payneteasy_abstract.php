@@ -401,9 +401,24 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
      */
     protected function getCallbackUrl(jshopOrder $order)
     {
-        $url = $this->getActionUrl('return', $order);
+        // The gateway server callback uses its own action: JoomShopping saves the status
+        // first and then calls nofityFinish(), which answers the gateway.
+        return $this->getActionUrl('notify', $order);
+    }
 
-        return $url . (strpos($url, '?') === false ? '?' : '&') . 'callback=1';
+    /**
+     * Called by JoomShopping for the gateway server callback (act=notify) after the
+     * order status is saved. The gateway gets a plain "OK" and no redirect.
+     *
+     * @param       array           $pmconfigs          Payment plugin config
+     * @param       object          $order              Order
+     * @param       integer         $rescode            Result code
+     */
+    public function nofityFinish($pmconfigs, $order, $rescode)
+    {
+        header('Content-Type: text/plain; charset=UTF-8');
+        echo 'OK';
+        exit;
     }
 
     /**
