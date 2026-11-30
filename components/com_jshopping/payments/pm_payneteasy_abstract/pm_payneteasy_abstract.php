@@ -540,7 +540,11 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         if (!$logged)
         {
             $logged = true;
-            \JLog::add('PaynetEasy: the site address is not set in the payment method settings, the address of the request is used', \JLog::WARNING);
+            // The payment log of JoomShopping, where the shop administrator looks for payment errors
+            if (function_exists('saveToLog'))
+            {
+                saveToLog('payment.log', 'PaynetEasy: the site address is not set in the payment method settings, the address of the request is used');
+            }
         }
 
         return JURI::getInstance()->toString(array('scheme', 'host', 'port'));

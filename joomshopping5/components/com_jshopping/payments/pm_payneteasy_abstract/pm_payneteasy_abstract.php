@@ -562,7 +562,8 @@ $paymentStatus = $db->loadObject();
         if (!$logged)
         {
             $logged = true;
-            \Joomla\CMS\Log\Log::add('PaynetEasy: the site address is not set in the payment method settings, the address of the request is used', \Joomla\CMS\Log\Log::WARNING, 'jshopping');
+            // The payment log of JoomShopping, where the shop administrator looks for payment errors
+            \Joomla\Component\Jshopping\Site\Helper\Helper::saveToLog('payment.log', 'PaynetEasy: the site address is not set in the payment method settings, the address of the request is used');
         }
 
         return JURI::getInstance()->toString(array('scheme', 'host', 'port'));
