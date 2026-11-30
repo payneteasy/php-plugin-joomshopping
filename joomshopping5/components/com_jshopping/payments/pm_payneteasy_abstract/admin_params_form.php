@@ -79,6 +79,21 @@
                 </td>
             </tr>
             <tr>
+                <td  class="key">
+                    <?php print \JText::_('JSHOP_PAYNETEASY_SITE_URL'); ?>
+                </td>
+                <td>
+                    <input
+                        type="text"
+                        class="inputbox"
+                        name="pm_params[site_url]"
+                        size="45"
+                        value="<?php print htmlspecialchars((string) ($params['site_url'] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
+                    />
+                    <?php print JHTML::tooltip(\JText::_('JSHOP_PAYNETEASY_SITE_URL_DESCRIPTION')); ?>
+                </td>
+            </tr>
+            <tr>
                 <td class="key">
                     <?php print \JText::_('JSHOP_PAYNETEASY_GATEWAY_MODE'); ?>
                 </td>

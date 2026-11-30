@@ -70,6 +70,8 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
      */
     public function showEndForm($paymentConfig, $order)
     {
+        $this->useConfig($paymentConfig);
+
         switch(JFactory::$application->input->getString('payment_stage', 'start'))
         {
             case 'start':
@@ -104,6 +106,8 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
 
     public function checkTransaction($paymentParams, $order, $action)
     {
+        $this->useConfig($paymentParams);
+
         // The return URL can be opened by anyone: never trust it, ask the gateway.
         $this->loadPaymentStatus($order);
 

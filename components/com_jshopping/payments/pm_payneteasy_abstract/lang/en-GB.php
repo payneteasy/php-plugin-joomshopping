@@ -14,6 +14,8 @@ define ('_JSHOP_PAYNETEASY_SANDBOX_GATEWAY',                'Sandbox gateway URL
 define ('_JSHOP_PAYNETEASY_SANDBOX_GATEWAY_DESCRIPTION',    'Sandbox gateway URL.');
 define ('_JSHOP_PAYNETEASY_PRODUCTION_GATEWAY',             'Production gateway URL');
 define ('_JSHOP_PAYNETEASY_PRODUCTION_GATEWAY_DESCRIPTION', 'Production gateway URL.');
+define ('_JSHOP_PAYNETEASY_SITE_URL',                       'Site address');
+define ('_JSHOP_PAYNETEASY_SITE_URL_DESCRIPTION',           'Address of the shop (for example https://shop.example.com/). The return and callback URLs sent to the gateway are built from it.');
 
 define ('_JSHOP_PAYNETEASY_INSERT_CREDIT_CARD_DATA',        'Insert your credit card data');
 define ('_JSHOP_PAYNETEASY_CREDIT_CARD_OWNER',              'Credit card owner');

@@ -41,8 +41,16 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         'gateway_mode'                  => '',
         'transaction_end_status'        => '',
         'transaction_pending_status'    => '',
-        'transaction_failed_status'     => ''
+        'transaction_failed_status'     => '',
+        'site_url'                      => ''
     );
+
+    /**
+     * Payment plugin config of the current request: the site address for the URLs comes from it
+     *
+     * @var array
+     */
+    protected $activeConfig = array();
 
     /**
      * Gateway mode list
@@ -93,6 +101,13 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         $orderStatusList = JModelLegacy::getInstance('orders', 'JshoppingModel')
                                 ->getAllOrderStatus();
 
+        // The address of the site, as the administrator opens it: the return and callback
+        // URLs are built from it, not from the address of a customer request
+        if (trim((string) $params['site_url']) === '')
+        {
+            $params['site_url'] = \JURI::root();
+        }
+
         $gatewayModeList = static::$gatewayModeList;
 
         require_once __DIR__ . '/admin_params_form.php';
@@ -119,6 +134,8 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
      */
     public function showEndForm($paymentConfig, $order)
     {
+        $this->useConfig($paymentConfig);
+
         if ($order->order_status != $paymentConfig['transaction_pending_status'])
         {
             $this->showError(\JText::_('JSHOP_PAYNETEASY_PENDING_STATUS_ERROR'));
@@ -164,6 +181,8 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
      */
     public function checkTransaction($paymentParams, $order, $action)
     {
+        $this->useConfig($paymentParams);
+
         $this->loadPaymentStatus($order);
 
         // The customer return and the gateway callback both land here. Once the
@@ -213,6 +232,8 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
      */
     protected function startSale($paymentConfig, OrderTable $order)
     {
+        $this->useConfig($paymentConfig);
+
         try
         {
             $response = $this
@@ -242,6 +263,8 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
      */
     protected function updatePaymentStatus($paymentConfig, $order)
     {
+        $this->useConfig($paymentConfig);
+
         $this->loadPaymentStatus($order);
 
         // The gateway order id saved before the status request
@@ -491,7 +514,7 @@ $paymentStatus = $db->loadObject();
         $orderId = (int) $order->order_id;
         $hash    = urlencode((string) $order->order_hash);
 
-        $host = JURI::getInstance()->toString(array("scheme",'host', 'port'));
+        $host = $this->getSiteBase();
 
         return $host . \JSHelper::SEFLink('index.php?option=com_jshopping&' .
                                          'controller=checkout&' .
@@ -500,6 +523,69 @@ $paymentStatus = $db->loadObject();
                                          "js_paymentclass={$this->getPaymentPluginClass()}&" .
                                          "order_id={$orderId}&" .
                                          "hash={$hash}");
+    }
+
+    /**
+     * Keeps the payment plugin config of the current request
+     *
+     * @param       array       $paymentConfig      Payment plugin config
+     */
+    protected function useConfig($paymentConfig)
+    {
+        if (is_array($paymentConfig))
+        {
+            $this->activeConfig = $paymentConfig;
+        }
+    }
+
+    /**
+     * Scheme, host and port of the shop for the return and callback URLs.
+     * Taken from the payment method settings, then from the Joomla live_site setting;
+     * the address of the request is used only when neither is set.
+     *
+     * @return      string
+     */
+    protected function getSiteBase()
+    {
+        $siteUrl = isset($this->activeConfig['site_url']) ? $this->activeConfig['site_url'] : '';
+
+        foreach (array($siteUrl, \Joomla\CMS\Factory::getApplication()->get('live_site')) as $url)
+        {
+            $base = $this->toSiteBase($url);
+            if ($base !== '')
+            {
+                return $base;
+            }
+        }
+
+        static $logged = false;
+        if (!$logged)
+        {
+            $logged = true;
+            // The payment log of JoomShopping, where the shop administrator looks for payment errors
+            \Joomla\Component\Jshopping\Site\Helper\Helper::saveToLog('payment.log', 'PaynetEasy: the site address is not set in the payment method settings, the address of the request is used');
+        }
+
+        return JURI::getInstance()->toString(array('scheme', 'host', 'port'));
+    }
+
+    /**
+     * Scheme, host and port of an http(s) URL, or an empty string
+     *
+     * @param       mixed       $url        URL
+     *
+     * @return      string
+     */
+    protected function toSiteBase($url)
+    {
+        $parts = is_string($url) ? parse_url(trim($url)) : false;
+        if (!is_array($parts) || empty($parts['host']) || isset($parts['user']) || isset($parts['pass']) || !preg_match('/^[a-z0-9.-]+$/i', $parts['host'])
+            || !in_array(strtolower(isset($parts['scheme']) ? $parts['scheme'] : ''), array('http', 'https'), true))
+        {
+            return '';
+        }
+
+        return strtolower($parts['scheme']) . '://' . strtolower($parts['host']) . (isset($parts['port']) ? ':' . (int) $parts['port'] : '');
     }
 
     /**
