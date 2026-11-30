@@ -26,19 +26,52 @@ class SalePaymentAggregate extends AbstractPaymentAggregate
     /**
      * {@inheritdoc}
      *
-     * The card fields are erased from the order when the sale ends, on success or on error.
-     * The erase runs in finally, before the caller gets the exception and redirects:
-     * a redirect ends the script, so a cleanup placed after it would never run.
+     * The card fields leave the database before the request: the request reads them
+     * from the loaded order, and nothing may run after an error (a redirect or a fatal
+     * error ends the script).
      */
     public function startSale(jshopOrder $joomlaOrder, $returnUrl, $callbackUrl = null)
     {
+        $this->forgetCardData($joomlaOrder);
+
+        return parent::startSale($joomlaOrder, $returnUrl, $callbackUrl);
+    }
+
+    /**
+     * Removes the card data of orders of this payment method older than 15 minutes:
+     * the customer left the checkout before the sale was started.
+     * Runs not more often than once a minute.
+     */
+    public static function forgetStaleCardData()
+    {
         try
         {
-            return parent::startSale($joomlaOrder, $returnUrl, $callbackUrl);
+            $mark = rtrim(\JFactory::getConfig()->get('tmp_path', sys_get_temp_dir()), '/') . '/payneteasy-stale-card-cleanup';
+            if (is_file($mark) && time() - (int) @filemtime($mark) < 60)
+            {
+                return;
+            }
+            @touch($mark);
+
+            // The order date is written in the time zone of the site: the limit is computed the same way
+            $before = function_exists('getJsDate') ? getJsDate('-15 minutes') : \JFactory::getDate('-15 minutes')->toSql();
+
+            $db = \JFactory::getDbo();
+            $db->setQuery(
+                'UPDATE ' . $db->quoteName('#__jshopping_orders', 'o')
+                . ' JOIN ' . $db->quoteName('#__jshopping_payment_method', 'm')
+                . ' ON ' . $db->quoteName('m.payment_id') . ' = ' . $db->quoteName('o.payment_method_id')
+                . ' SET ' . $db->quoteName('o.payment_params') . ' = ' . $db->quote('')
+                . ', ' . $db->quoteName('o.payment_params_data') . ' = ' . $db->quote('')
+                . ' WHERE ' . $db->quoteName('m.payment_class') . ' = ' . $db->quote('pm_payneteasy_sale')
+                . ' AND ' . $db->quoteName('o.payment_params_data') . ' <> ' . $db->quote('')
+                . ' AND ' . $db->quoteName('o.order_date') . ' < ' . $db->quote($before)
+            )->execute();
         }
-        finally
+        catch (\Throwable $e)
         {
-            $this->forgetCardData($joomlaOrder);
+            // Only the fact is logged: the card data must not appear in the log
+            \JLog::add('Card data of old orders could not be erased', \JLog::ERROR);
         }
     }
 

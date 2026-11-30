@@ -39,6 +39,9 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
      */
     public function showPaymentForm($paymentFormParams, $paymentMethodConfig)
     {
+        // Every customer sees this form: the card data of orders left without payment is removed here
+        \PaynetEasy\PaynetEasyApi\SalePaymentAggregate::forgetStaleCardData();
+
         if (empty($paymentFormParams))
         {
             $params = static::$defaultCreditCardParams;
