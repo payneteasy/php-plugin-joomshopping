@@ -394,9 +394,10 @@ $paymentStatus = $db->loadObject();
         
         
 
-        $order->paynet_order_id     = $paymentStatus->paynet_id;
-        $order->payment_status      = $paymentStatus->payment_status;
-        $order->transaction_status  = $paymentStatus->transaction_status;
+        // An order whose sale has not started yet has no payment record
+        $order->paynet_order_id     = $paymentStatus->paynet_id ?? null;
+        $order->payment_status      = $paymentStatus->payment_status ?? null;
+        $order->transaction_status  = $paymentStatus->transaction_status ?? null;
     }
 
     /**
