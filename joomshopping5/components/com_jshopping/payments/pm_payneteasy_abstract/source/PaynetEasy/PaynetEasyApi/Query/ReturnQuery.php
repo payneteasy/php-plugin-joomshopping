@@ -44,7 +44,7 @@ class ReturnQuery extends PaymentQuery
      */
     static protected $paymentStatus = Payment::STATUS_RETURN;
 
-    protected function validatePaymentTransaction(PaymentTransaction $paymentTransaction): void
+    protected function validatePaymentTransaction(PaymentTransaction $paymentTransaction)
     {
         if (!$paymentTransaction->getPayment()->isPaid())
         {

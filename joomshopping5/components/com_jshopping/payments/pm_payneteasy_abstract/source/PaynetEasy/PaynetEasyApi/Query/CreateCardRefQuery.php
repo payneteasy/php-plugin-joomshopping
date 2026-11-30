@@ -53,7 +53,7 @@ class CreateCardRefQuery extends Query
     /**
      * {@inheritdoc}
      */
-    protected function validatePaymentTransaction(PaymentTransaction $paymentTransaction): void
+    protected function validatePaymentTransaction(PaymentTransaction $paymentTransaction)
     {
         $this->checkPaymentTransactionStatus($paymentTransaction);
         parent::validatePaymentTransaction($paymentTransaction);
@@ -62,7 +62,7 @@ class CreateCardRefQuery extends Query
     /**
      * {@inheritdoc}
      */
-    protected function validateResponseOnSuccess(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function validateResponseOnSuccess(PaymentTransaction $paymentTransaction, Response $response)
     {
         $this->checkPaymentTransactionStatus($paymentTransaction);
         parent::validateResponseOnSuccess($paymentTransaction, $response);
@@ -71,7 +71,7 @@ class CreateCardRefQuery extends Query
     /**
      * {@inheritdoc}
      */
-    protected function updatePaymentTransactionOnSuccess(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function updatePaymentTransactionOnSuccess(PaymentTransaction $paymentTransaction, Response $response)
     {
         $paymentTransaction
             ->getPayment()

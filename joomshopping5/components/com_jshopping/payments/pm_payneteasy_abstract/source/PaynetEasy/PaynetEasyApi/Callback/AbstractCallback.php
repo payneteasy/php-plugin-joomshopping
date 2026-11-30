@@ -62,7 +62,7 @@ abstract class AbstractCallback implements CallbackInterface
     /**
      * {@inheritdoc}
      */
-    public function processCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse): CallbackResponse
+    public function processCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse)
     {
         try
         {
@@ -129,7 +129,7 @@ abstract class AbstractCallback implements CallbackInterface
      *
      * @throws      ValidationException                             Validation error
      */
-    protected function validateCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse): void
+    protected function validateCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse)
     {
         $this->validateQueryConfig($paymentTransaction);
         $this->validateFieldAliases($callbackResponse);
@@ -233,7 +233,7 @@ abstract class AbstractCallback implements CallbackInterface
      * @param       PaymentTransaction      $paymentTransaction     Payment transaction for updating
      * @param       CallbackResponse        $response               Callback for payment transaction updating
      */
-    protected function updatePaymentTransaction(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse): void
+    protected function updatePaymentTransaction(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse)
     {
         $paymentTransaction->setStatus($callbackResponse->getStatus());
         $paymentTransaction->getPayment()->setPaynetId($callbackResponse->getPaymentPaynetId());
@@ -255,7 +255,7 @@ abstract class AbstractCallback implements CallbackInterface
      *
      * @return      boolean
      */
-    static protected function isEqualValue($propertyPath, $propertyValue, $callbackValue): bool
+    static protected function isEqualValue($propertyPath, $propertyValue, $callbackValue)
     {
         $callbackValue = trim((string) $callbackValue);
 
@@ -277,7 +277,7 @@ abstract class AbstractCallback implements CallbackInterface
      *
      * @throws      ValidationException                             Invalid control code
      */
-    protected function validateSignature(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse): void
+    protected function validateSignature(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse)
     {
         // This is SHA-1 checksum of the concatenation
         // status + orderid + client_orderid + merchant-control.

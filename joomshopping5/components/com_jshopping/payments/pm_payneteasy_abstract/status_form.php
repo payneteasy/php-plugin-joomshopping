@@ -4,7 +4,7 @@
     <p><?php print \JText::_('JSHOP_PAYNETEASY_PAGE_REFRESH'); ?></p>
     <p><?php print \JText::_('JSHOP_PAYNETEASY_NEXT_REFRESH'); ?> <span id="seconds-remaining">5</span> <?php print \JText::_('JSHOP_PAYNETEASY_SECONDS'); ?></p>
 
-    <form action="<?php print $formAction; ?>" name="update_status" method="post">
+    <form action="<?php print htmlspecialchars((string) $formAction, ENT_QUOTES, 'UTF-8'); ?>" name="update_status" method="post">
         <input type="submit" value="Check result" />
     </form>
 </div>

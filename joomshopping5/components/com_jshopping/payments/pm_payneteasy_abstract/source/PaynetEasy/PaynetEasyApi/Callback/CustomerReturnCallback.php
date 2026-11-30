@@ -24,7 +24,7 @@ class CustomerReturnCallback extends AbstractCallback
     /**
      * {@inheritdoc}
      */
-    protected function validateCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse): void
+    protected function validateCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse)
     {
         if (!$paymentTransaction->isProcessing())
         {

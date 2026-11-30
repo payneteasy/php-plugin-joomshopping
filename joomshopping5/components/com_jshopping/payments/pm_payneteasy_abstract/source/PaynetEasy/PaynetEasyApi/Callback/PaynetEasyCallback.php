@@ -24,18 +24,18 @@ class PaynetEasyCallback extends AbstractCallback
     /**
      * {@inheritdoc}
      */
-    public function processCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse): CallbackResponse
+    public function processCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse)
     {
         $paymentTransaction->setProcessorType(PaymentTransaction::PROCESSOR_CALLBACK);
         $paymentTransaction->setProcessorName($callbackResponse->getType());
 
-        return parent::processCallback($paymentTransaction, $callbackResponse);
+        parent::processCallback($paymentTransaction, $callbackResponse);
     }
 
     /**
      * {@inheritdoc}
      */
-    protected function validateCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse): void
+    protected function validateCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse)
     {
         if (!$paymentTransaction->isNew())
         {

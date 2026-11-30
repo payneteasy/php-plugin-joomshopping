@@ -1,13 +1,11 @@
 <?php
 namespace PaynetEasy\PaynetEasyApi\Transport;
 
-use PaynetEasy\PaynetEasyApi\Util\Validator;
-
-use PaynetEasy\PaynetEasyApi\Transport\Response;
-
-use PaynetEasy\PaynetEasyApi\Exception\ValidationException;
 use PaynetEasy\PaynetEasyApi\Exception\RequestException;
 use PaynetEasy\PaynetEasyApi\Exception\ResponseException;
+use PaynetEasy\PaynetEasyApi\Exception\ValidationException;
+use PaynetEasy\PaynetEasyApi\Transport\Response;
+use PaynetEasy\PaynetEasyApi\Util\Validator;
 
 class GatewayClient implements GatewayClientInterface
 {
@@ -21,8 +19,7 @@ class GatewayClient implements GatewayClientInterface
         CURLOPT_HEADER         => 0,
         CURLOPT_USERAGENT      => 'PaynetEasy-Client/1.0',
         CURLOPT_SSL_VERIFYHOST => 2,
-        CURLOPT_SSL_VERIFYPEER => 1,
-        CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
+        CURLOPT_SSL_VERIFYPEER => true,
         CURLOPT_CONNECTTIMEOUT => 10,
         CURLOPT_TIMEOUT        => 60,
         CURLOPT_POST           => 1,
@@ -52,11 +49,16 @@ class GatewayClient implements GatewayClientInterface
      */
     protected function sendRequest(Request $request)
     {
-
-        $url  = "{$request->getGatewayUrl()}/{$request->getApiMethod()}/{$request->getEndPoint()}";
-        $curl = curl_init($url);
+        $curl = curl_init($this->getUrl($request));
 
         curl_setopt_array($curl, $this->curlOptions);
+
+        // Allow only HTTPS, so the request can never fall back to a plaintext protocol
+        if (defined('CURLOPT_PROTOCOLS') && defined('CURLPROTO_HTTPS'))
+        {
+            curl_setopt($curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+        }
+
         curl_setopt($curl, CURLOPT_POSTFIELDS, http_build_query($request->getRequestFields()));
 
         $response = curl_exec($curl);
@@ -104,6 +106,11 @@ class GatewayClient implements GatewayClientInterface
 
         parse_str($response, $responseFields);
 
+        // The gateway separates fields with "\n&", so every value ends with a line break
+        $responseFields = array_map(function ($value) {
+            return is_string($value) ? trim($value) : $value;
+        }, $responseFields);
+
         return new Response($responseFields);
     }
 
@@ -123,9 +130,14 @@ class GatewayClient implements GatewayClientInterface
             $validationErrors[] = 'Request api method is empty';
         }
 
-        if (strlen($request->getEndPoint()) == 0)
+        if (strlen($request->getEndPoint()) == 0 && strlen($request->getEndPointGroup()) === 0)
         {
-            $validationErrors[] = 'Request end point is empty';
+            $validationErrors[] = 'Request end point is empty and request end point group is empty. Set one of them.';
+        }
+
+        if (strlen($request->getEndPoint()) > 0 && strlen($request->getEndPointGroup()) > 0)
+        {
+            $validationErrors[] = 'Request end point was set and request end point group was set. Set only one of them.';
         }
 
         if (count($request->getRequestFields()) === 0)
@@ -133,9 +145,9 @@ class GatewayClient implements GatewayClientInterface
             $validationErrors[] = 'Request data is empty';
         }
 
-        if (!Validator::validateByRule($request->getGatewayUrl(), Validator::URL, false))
+        if (!Validator::validateByRule($request->getGatewayUrl(), Validator::HTTPS_URL, false))
         {
-            $validationErrors[] = 'Gateway url does not valid in Request';
+            $validationErrors[] = 'Gateway url does not valid in Request (only https:// urls are allowed)';
         }
 
         if (!empty($validationErrors))
@@ -143,5 +155,35 @@ class GatewayClient implements GatewayClientInterface
             throw new ValidationException("Some Request fields are invalid:\n" .
                                           implode(";\n", $validationErrors));
         }
+    }
+
+    /**
+     * Returns url for payment method, based on request data
+     *
+     * @param       Request         $request        Request for url creation
+     *
+     * @return      string      Url
+     */
+    protected function getUrl(Request $request)
+    {
+        if (strpos($request->getApiMethod(), 'sync-') === 0)
+        {
+            $apiMethod = 'sync/' . substr($request->getApiMethod(), strlen('sync-'));
+        }
+        else
+        {
+            $apiMethod = $request->getApiMethod();
+        }
+
+        if (strlen($request->getEndPointGroup()) > 0)
+        {
+            $endPoint = "group/{$request->getEndPointGroup()}";
+        }
+        else
+        {
+            $endPoint = (string) $request->getEndPoint();
+        }
+
+        return "{$request->getGatewayUrl()}/{$apiMethod}/{$endPoint}";
     }
 }

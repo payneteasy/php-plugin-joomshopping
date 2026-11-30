@@ -217,7 +217,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         {
             $response = $this
                 ->getPaymentAggregate($paymentConfig)
-                ->startSale($order, $this->getReturnUrl($order));
+                ->startSale($order, $this->getReturnUrl($order), $this->getCallbackUrl($order));
         }
         catch (Exception $e)
         {
@@ -244,6 +244,9 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     {
         $this->loadPaymentStatus($order);
 
+        // The gateway order id saved before the status request
+        $storedPaynetId = $order->paynet_order_id;
+
         try
         {
             $response = $this
@@ -255,31 +258,64 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             $this->logException($e);
             $this->savePaymentStatus($order, true);
             $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED'));
-            $this->cancelOrder($order);
 
+            // A failed status check is not a decline: the order is left as it is
+            return;
+        }
+
+        // An answer about another transaction does not change the order
+        if (!$this->isStatusOfTransaction($response, $order, $storedPaynetId))
+        {
+            return;
+        }
+
+        if ($response->isProcessing())
+        {
+            $this->showPaymentStatusUpdater($order);
+            return;
+        }
+
+        // Only an approved or declined answer changes the order; any other answer leaves it as it is
+        if (!$response->isApproved() && !$response->isDeclined())
+        {
             return;
         }
 
         $this->savePaymentStatus($order, true);
-        
-//        if ($response->hasRedirectTo())
-//        {
-//            $this->redirect($response->getRedirectTo());
-//        }
-//        else
+
         if ($response->isApproved())
         {
             $this->finishOrder($order);
         }
-        elseif ($response->isDeclined())
+        else
         {
             $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_DECLINED'));
             $this->cancelOrder($order);
         }
-        elseif ($response->isProcessing())
+    }
+
+    /**
+     * Checks that the gateway answer belongs to the transaction of the order
+     *
+     * @param       mixed           $response           Gateway response
+     * @param       OrderTable      $order              Joomla order
+     * @param       string          $storedPaynetId     Gateway order id saved before the status request
+     *
+     * @return      boolean
+     */
+    protected function isStatusOfTransaction($response, OrderTable $order, $storedPaynetId)
+    {
+        if (!($response instanceof \PaynetEasy\PaynetEasyApi\Transport\Response))
         {
-            $this->showPaymentStatusUpdater($order);
+            return false;
         }
+
+        if ((string) $response->getPaymentClientId() !== (string) $order->order_number)
+        {
+            return false;
+        }
+
+        return empty($storedPaynetId) || (string) $response->getPaymentPaynetId() === (string) $storedPaynetId;
     }
 
     /**
@@ -358,9 +394,10 @@ $paymentStatus = $db->loadObject();
         
         
 
-        $order->paynet_order_id     = $paymentStatus->paynet_id;
-        $order->payment_status      = $paymentStatus->payment_status;
-        $order->transaction_status  = $paymentStatus->transaction_status;
+        // An order whose sale has not started yet has no payment record
+        $order->paynet_order_id     = $paymentStatus->paynet_id ?? null;
+        $order->payment_status      = $paymentStatus->payment_status ?? null;
+        $order->transaction_status  = $paymentStatus->transaction_status ?? null;
     }
 
     /**
@@ -373,6 +410,37 @@ $paymentStatus = $db->loadObject();
     protected function getReturnUrl(OrderTable $order)
     {
         return $this->getActionUrl('return', $order);
+    }
+
+    /**
+     * Get url for the gateway notification (server callback)
+     *
+     * The notification has its own address: it is never the return URL.
+     *
+     * @param       OrderTable      $order      Joomla order
+     *
+     * @return      string
+     */
+    protected function getCallbackUrl(OrderTable $order)
+    {
+        // The gateway server callback uses its own action: JoomShopping saves the status
+        // first and then calls nofityFinish(), which answers the gateway.
+        return $this->getActionUrl('notify', $order);
+    }
+
+    /**
+     * Called by JoomShopping for the gateway server callback (act=notify) after the
+     * order status is saved. The gateway gets a plain "OK" and no redirect.
+     *
+     * @param       array           $pmconfigs          Payment plugin config
+     * @param       object          $order              Order
+     * @param       integer         $rescode            Result code
+     */
+    public function nofityFinish($pmconfigs, $order, $rescode)
+    {
+        header('Content-Type: text/plain; charset=UTF-8');
+        echo 'OK';
+        exit;
     }
 
     /**

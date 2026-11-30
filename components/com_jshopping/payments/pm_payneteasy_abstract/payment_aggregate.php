@@ -62,9 +62,9 @@ abstract class AbstractPaymentAggregate
      *
      * @return      \PaynetEasy\PaynetEasyApi\Transport\Response        Gateway response object
      */
-    public function startSale(jshopOrder $joomlaOrder, $returnUrl)
+    public function startSale(jshopOrder $joomlaOrder, $returnUrl, $callbackUrl = null)
     {
-        $paynetTransaction = $this->getPaymentTransaction($joomlaOrder, $returnUrl);
+        $paynetTransaction = $this->getPaymentTransaction($joomlaOrder, $returnUrl, $callbackUrl);
 
         try
         {
@@ -151,14 +151,14 @@ abstract class AbstractPaymentAggregate
      *
      * @return      PaymentTransaction                  PaynetEasy payment transaction
      */
-    protected function getPaymentTransaction(jshopOrder $joomlaOrder,$redirectUrl = null)
+    protected function getPaymentTransaction(jshopOrder $joomlaOrder,$redirectUrl = null, $callbackUrl = null)
     {
         $paynetTransaction  = new PaymentTransaction;
 
         $this->addPaymentData($paynetTransaction, $joomlaOrder);
         $this->addCustomerData($paynetTransaction, $joomlaOrder);
         $this->addBillingAdressData($paynetTransaction, $joomlaOrder);
-        $this->addQueryConfigData($paynetTransaction, $redirectUrl);
+        $this->addQueryConfigData($paynetTransaction, $redirectUrl, $callbackUrl);
 
         if (isset($joomlaOrder->transaction_status))
         {
@@ -253,7 +253,7 @@ abstract class AbstractPaymentAggregate
      */
     protected function addCreditCardData(PaymentTransaction $paynetTransaction, jshopOrder $joomlaOrder)
     {
-        $creditCardData = unserialize($joomlaOrder->payment_params_data);
+        $creditCardData = unserialize($joomlaOrder->payment_params_data, ['allowed_classes' => false]);
 
         $paynetTransaction
             ->getPayment()
@@ -278,7 +278,7 @@ abstract class AbstractPaymentAggregate
      * @param       PaymentTransaction      $paynetTransaction      PaynetEasy payment transaction
      * @param       string                  $redirectUrl            Url for final payment processing
      */
-    protected function addQueryConfigData(PaymentTransaction $paynetTransaction, $redirectUrl = null)
+    protected function addQueryConfigData(PaymentTransaction $paynetTransaction, $redirectUrl = null, $callbackUrl = null)
     {
         $paynetTransaction
             ->getQueryConfig()
@@ -295,7 +295,15 @@ abstract class AbstractPaymentAggregate
             $paynetTransaction
                 ->getQueryConfig()
                 ->setRedirectUrl($redirectUrl)
-                ->setCallbackUrl($redirectUrl)
+            ;
+        }
+
+        // The gateway notification has its own address: the return URL is never used for it
+        if (Validator::validateByRule($callbackUrl, Validator::URL, false))
+        {
+            $paynetTransaction
+                ->getQueryConfig()
+                ->setCallbackUrl($callbackUrl)
             ;
         }
     }

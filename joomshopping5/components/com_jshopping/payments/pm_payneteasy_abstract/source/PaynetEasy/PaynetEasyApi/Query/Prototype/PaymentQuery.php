@@ -4,7 +4,6 @@ namespace PaynetEasy\PaynetEasyApi\Query\Prototype;
 
 use PaynetEasy\PaynetEasyApi\PaymentData\PaymentTransaction;
 use PaynetEasy\PaynetEasyApi\Transport\Response;
-use PaynetEasy\PaynetEasyApi\Transport\Request;
 use PaynetEasy\PaynetEasyApi\Exception\ValidationException;
 
 class PaymentQuery extends Query
@@ -33,7 +32,7 @@ class PaymentQuery extends Query
      */
     static protected $successResponseType = 'async-response';
 
-    public function createRequest(PaymentTransaction $paymentTransaction): Request
+    public function createRequest(PaymentTransaction $paymentTransaction)
     {
         $request = parent::createRequest($paymentTransaction);
 
@@ -48,7 +47,7 @@ class PaymentQuery extends Query
     /**
      * {@inheritdoc}
      */
-    protected function validatePaymentTransaction(PaymentTransaction $paymentTransaction): void
+    protected function validatePaymentTransaction(PaymentTransaction $paymentTransaction)
     {
         if ($paymentTransaction->getPayment()->hasProcessingTransaction())
         {
@@ -66,20 +65,20 @@ class PaymentQuery extends Query
     /**
      * {@inheritdoc}
      */
-    protected function validateQueryDefinition(): void
+    protected function validateQueryDefinition()
     {
         parent::validateQueryDefinition();
 
         if (empty(static::$paymentStatus))
         {
-            throw new \RuntimeException('You must configure paymentStatus property');
+            throw new RuntimeException('You must configure paymentStatus property');
         }
     }
 
     /**
      * {@inheritdoc}
      */
-    protected function updatePaymentTransactionOnSuccess(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function updatePaymentTransactionOnSuccess(PaymentTransaction $paymentTransaction, Response $response)
     {
         parent::updatePaymentTransactionOnSuccess($paymentTransaction, $response);
 

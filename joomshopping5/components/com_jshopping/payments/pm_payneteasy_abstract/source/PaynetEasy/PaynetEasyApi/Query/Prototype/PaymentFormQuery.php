@@ -46,6 +46,7 @@ abstract class PaymentFormQuery extends PaymentQuery
     static protected $signatureDefinition = array
     (
         'queryConfig.endPoint',
+        'queryConfig.endPointGroup',
         'payment.clientId',
         'payment.amountInCents',
         'payment.customer.email',
@@ -73,7 +74,7 @@ abstract class PaymentFormQuery extends PaymentQuery
     /**
      * {@inheritdoc}
      */
-    protected function updatePaymentTransactionOnSuccess(PaymentTransaction $paymentTransaction, Response $response): void
+    protected function updatePaymentTransactionOnSuccess(PaymentTransaction $paymentTransaction, Response $response)
     {
         parent::updatePaymentTransactionOnSuccess($paymentTransaction, $response);
 
