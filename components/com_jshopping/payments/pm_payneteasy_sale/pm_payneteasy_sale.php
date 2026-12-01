@@ -71,6 +71,12 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     break;
                 }
 
+                if ($order->transaction_status === self::STATUS_UNKNOWN)
+                {
+                    $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
+                    break;
+                }
+
                 if (in_array($order->transaction_status, array('approved', 'processing'), true))
                 {
                     $this->showPaymentStatusUpdater($order);
@@ -87,6 +93,12 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                 if ($order->order_status != $paymentConfig['transaction_pending_status'])
                 {
                     $this->showError(_JSHOP_PAYNETEASY_PENDING_STATUS_ERROR);
+                    break;
+                }
+
+                if ($order->transaction_status === self::STATUS_UNKNOWN)
+                {
+                    $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
                     break;
                 }
 
@@ -112,7 +124,7 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                 try
                 {
                     $this->loadPaymentStatus($order);
-                    if ($locked && !in_array($order->transaction_status, array('approved', 'processing'), true))
+                    if ($locked && !in_array($order->transaction_status, array('approved', 'processing', self::STATUS_UNKNOWN), true))
                     {
                         $this->startSale($paymentConfig, $order, $card);
                     }
@@ -149,7 +161,8 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
         // Step 6 is opened again by the form: it must not be taken for a return from the payment system
         JFactory::getSession()->set('jshop_send_end_form', 0);
 
-        $formAction = $this->getActionUrl('', $order, 6) . '&payment_stage=card';
+        // The card is sent over https only, also when the site address is set with http
+        $formAction = preg_replace('#^http://#i', 'https://', $this->getActionUrl('', $order, 6) . '&payment_stage=card');
         $startYear  = (int) date('Y');
         $endYear    = $startYear + 10;
 
@@ -206,6 +219,14 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
         // The return URL can be opened by anyone: never trust it, ask the gateway.
         $this->loadPaymentStatus($order);
 
+        $this->adoptPaynetId($order);
+
+        if ($order->transaction_status === self::STATUS_UNKNOWN && empty($order->paynet_order_id))
+        {
+            // The result of the sale is not known: the order is left as it is
+            return array(0, _JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
+        }
+
         if (empty($order->paynet_order_id))
         {
             return array(3, _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
@@ -223,6 +244,16 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
             $this->savePaymentStatus($order, true);
 
             return array(0, _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+        }
+
+        // An approval for another amount or currency does not pay the order
+        if ($response->isApproved() && !$this->isAmountOfOrder($response, $order))
+        {
+            $this->logAmountMismatch($order);
+            $order->transaction_status = self::STATUS_UNKNOWN;
+            $this->savePaymentStatus($order, true);
+
+            return array(0, _JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
         }
 
         $this->savePaymentStatus($order, true);
