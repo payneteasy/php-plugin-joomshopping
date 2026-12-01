@@ -16,6 +16,12 @@ use PaynetEasy\PaynetEasyApi\PaymentData\QueryConfig;
 abstract class pm_payneteasy_abstract extends PaymentRoot
 {
     /**
+     * Payment status of a sale whose result is not known (no answer from the gateway)
+     * or approved for another amount: the order is left as it is and no new sale starts.
+     */
+    const STATUS_UNKNOWN = 'unknown';
+
+    /**
      * Payment aggregate class
      *
      * @var string
@@ -191,6 +197,8 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             return array(1, '');
         }
 
+        $this->adoptPaynetId($order);
+
         try
         {
             $response = $this->getPaymentAggregate($paymentParams)
@@ -239,6 +247,20 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         catch (Exception $e)
         {
             $this->logException($e);
+
+            // No answer from the gateway (network error, timeout, empty answer): the sale may
+            // have been made. The order is left as it is and no new sale is started for it;
+            // a signed gateway notification can still attach the payment (checkTransaction).
+            if (    $e instanceof \PaynetEasy\PaynetEasyApi\Exception\RequestException
+                ||  $e instanceof \PaynetEasy\PaynetEasyApi\Exception\ResponseException)
+            {
+                $order->transaction_status = self::STATUS_UNKNOWN;
+                $this->savePaymentStatus($order);
+                $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
+
+                return;
+            }
+
             $this->savePaymentStatus($order);
             $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
             $this->cancelOrder($order);
@@ -286,6 +308,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         // An answer about another transaction does not change the order
         if (!$this->isStatusOfTransaction($response, $order, $storedPaynetId))
         {
+            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
             return;
         }
 
@@ -298,6 +321,17 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         // Only an approved or declined answer changes the order; any other answer leaves it as it is
         if (!$response->isApproved() && !$response->isDeclined())
         {
+            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+            return;
+        }
+
+        // An approval for another amount or currency does not pay the order
+        if ($response->isApproved() && !$this->isAmountOfOrder($response, $order))
+        {
+            $this->logAmountMismatch($order);
+            $order->transaction_status = self::STATUS_UNKNOWN;
+            $this->savePaymentStatus($order, true);
+            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
             return;
         }
 
@@ -411,6 +445,68 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
      *
      * @return      string
      */
+    /**
+     * True when the gateway answer has the amount and the currency of the order.
+     *
+     * @param       mixed           $response       Gateway response
+     * @param       jshopOrder      $order          Joomla order
+     *
+     * @return      boolean
+     */
+    protected function isAmountOfOrder($response, jshopOrder $order)
+    {
+        $amount   = isset($response['amount'])   && is_scalar($response['amount'])   ? trim((string) $response['amount'])   : '';
+        $currency = isset($response['currency']) && is_scalar($response['currency']) ? trim((string) $response['currency']) : '';
+
+        return  is_numeric($amount)
+            &&  (int) round((float) $amount * 100) === (int) round((float) $order->order_total * 100)
+            &&  strtoupper($currency) === strtoupper(trim((string) $order->currency_code_iso));
+    }
+
+    /**
+     * Writes that an approved payment has another amount or currency than the order.
+     *
+     * @param       jshopOrder      $order          Joomla order
+     */
+    protected function logAmountMismatch(jshopOrder $order)
+    {
+        $this->logException(new Exception('Approved amount or currency differs from the order ' . (int) $order->order_id));
+    }
+
+    /**
+     * The sale of an order whose result is unknown (no answer from the gateway) has no
+     * gateway id yet. A gateway notification for it brings the id; the notification is
+     * checked by its signature and the payment is confirmed by a status request.
+     *
+     * @param       jshopOrder      $order          Joomla order
+     */
+    protected function adoptPaynetId(jshopOrder $order)
+    {
+        $field = function ($name)
+        {
+            return isset($_REQUEST[$name]) && is_scalar($_REQUEST[$name]) ? trim((string) $_REQUEST[$name]) : '';
+        };
+
+        $paynetId = $field('orderid');
+        $key      = isset($this->activeConfig['signing_key']) ? (string) $this->activeConfig['signing_key'] : '';
+
+        if (    $order->transaction_status !== self::STATUS_UNKNOWN
+            ||  !empty($order->paynet_order_id)
+            ||  !preg_match('/^[0-9]{1,18}$/', $paynetId)
+            ||  $field('client_orderid') !== (string) $order->order_number
+            ||  $key === '')
+        {
+            return;
+        }
+
+        // Only a notification signed with the merchant key: sha1(status + orderid + client_orderid + key)
+        $control = sha1($field('status') . $paynetId . $field('client_orderid') . $key);
+        if (hash_equals($control, strtolower($field('control'))))
+        {
+            $order->paynet_order_id = $paynetId;
+        }
+    }
+
     protected function getReturnUrl(jshopOrder $order)
     {
         return $this->getActionUrl('return', $order);
