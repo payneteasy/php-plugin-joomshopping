@@ -23,6 +23,9 @@ define ('_JSHOP_PAYNETEASY_CREDIT_CARD_NUMBER',             'Credit card number'
 define ('_JSHOP_PAYNETEASY_CREDIT_CARD_EXPIRE_MONTH',       'Credit card expire month');
 define ('_JSHOP_PAYNETEASY_CREDIT_CARD_EXPIRE_YEAR',        'Credit card expire year');
 define ('_JSHOP_PAYNETEASY_CREDIT_CARD_CVV2',               'Credit card CVV2');
+define ('_JSHOP_PAYNETEASY_CARD_AFTER_CONFIRM',             'The card details are entered after the order is confirmed.');
+define ('_JSHOP_PAYNETEASY_CARD_INVALID',                   'Check the card details and try again.');
+define ('_JSHOP_PAYNETEASY_PAY',                            'Pay');
 
 define ('_JSHOP_PAYNETEASY_SHOPPING_IN',                    'Shopping in');
 define ('_JSHOP_PAYNETEASY_ORDER_ID',                       'Order ID');

@@ -40,22 +40,9 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
         // Every customer sees this form: the card data of orders left without payment is removed here
         \PaynetEasy\PaynetEasyApi\SalePaymentAggregate::forgetStaleCardData();
 
-        if (empty($paymentFormParams))
-        {
-            $params = static::$defaultCreditCardParams;
-        }
-        else
-        {
-            $params = array_merge(static::$defaultCreditCardParams, $paymentFormParams);
-        }
-
-        // The card number and the CVV are never printed back to the page
-        $params['credit_card_number'] = '';
-        $params['credit_card_cvv2']   = '';
-
+        // The card is not asked for here: JoomShopping saves the fields of this step
+        // with the order. It is entered after the order is confirmed (step 6).
         $paymentPluginClass = $this->getPaymentPluginClass();
-        $startYear = (int) date("Y");
-        $endYear   = $startYear + 10;
 
         require_once __DIR__ . '/payment_form.php';
     }
@@ -90,7 +77,55 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     break;
                 }
 
-                $this->startSale($paymentConfig, $order);
+                $this->showCardForm($order, false);
+                break;
+            }
+            case 'card':
+            {
+                $this->loadPaymentStatus($order);
+
+                if ($order->order_status != $paymentConfig['transaction_pending_status'])
+                {
+                    $this->showError(_JSHOP_PAYNETEASY_PENDING_STATUS_ERROR);
+                    break;
+                }
+
+                if (in_array($order->transaction_status, array('approved', 'processing'), true))
+                {
+                    $this->showPaymentStatusUpdater($order);
+                    break;
+                }
+
+                $card = $this->getSubmittedCard();
+                if ($card === null)
+                {
+                    $this->showCardForm($order, true);
+                    break;
+                }
+
+                // A repeated or parallel submit of the form must not start a second sale
+                $db = JFactory::getDbo();
+                $lock = $db->quote('pne_jshop_order_' . (int) $order->order_id);
+                $db->setQuery('SELECT GET_LOCK(' . $lock . ', 30)');
+                $locked = (int) $db->loadResult() === 1;
+
+                try
+                {
+                    $this->loadPaymentStatus($order);
+                    if ($locked && !in_array($order->transaction_status, array('approved', 'processing'), true))
+                    {
+                        $this->startSale($paymentConfig, $order, $card);
+                    }
+                }
+                finally
+                {
+                    unset($card);
+                    if ($locked)
+                    {
+                        $db->setQuery('SELECT RELEASE_LOCK(' . $lock . ')')->execute();
+                    }
+                }
+
                 $this->showPaymentStatusUpdater($order);
                 break;
             }
@@ -100,6 +135,68 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                 break;
             }
         }
+    }
+
+    /**
+     * Shows the card form. It is sent back to step 6 of the checkout, so the card goes
+     * to the gateway in that request and is never stored with the order.
+     *
+     * @param       jshopOrder      $order          Joomla order
+     * @param       boolean         $invalid        TRUE if the card sent before was not accepted
+     */
+    protected function showCardForm(jshopOrder $order, $invalid)
+    {
+        // Step 6 is opened again by the form: it must not be taken for a return from the payment system
+        JFactory::getSession()->set('jshop_send_end_form', 0);
+
+        $formAction = $this->getActionUrl('', $order, 6) . '&payment_stage=card';
+        $startYear  = (int) date('Y');
+        $endYear    = $startYear + 10;
+
+        require __DIR__ . '/card_form.php';
+    }
+
+    /**
+     * The card sent with the card form, checked and normalized.
+     *
+     * @return      array|null      Card data, NULL if no valid card was sent
+     */
+    protected function getSubmittedCard()
+    {
+        if (!JSession::checkToken('post'))
+        {
+            return null;
+        }
+
+        $post  = JFactory::$application->input->post;
+        $value = function ($name) use ($post)
+        {
+            return trim((string) $post->getString($name, ''));
+        };
+
+        $number = preg_replace('/[\s-]+/', '', $value('pne_card_number'));
+        $owner  = preg_replace('/\s+/', ' ', $value('pne_card_owner'));
+        $month  = $value('pne_card_expire_month');
+        $year   = $value('pne_card_expire_year');
+        $cvv2   = $value('pne_card_cvv2');
+
+        if (    !preg_match('/^[0-9]{12,19}$/', $number)
+            ||  !preg_match('/^(0?[1-9]|1[0-2])$/', $month)
+            ||  !preg_match('/^20[0-9]{2}$/', $year)
+            ||  !preg_match('/^[0-9]{3,4}$/', $cvv2)
+            ||  $owner === '' || mb_strlen($owner) > 128)
+        {
+            return null;
+        }
+
+        return array
+        (
+            'credit_card_owner'         => $owner,
+            'credit_card_number'        => $number,
+            'credit_card_expire_month'  => str_pad($month, 2, '0', STR_PAD_LEFT),
+            'credit_card_expire_year'   => $year,
+            'credit_card_cvv2'          => $cvv2,
+        );
     }
 
     public function checkTransaction($paymentParams, $order, $action)
