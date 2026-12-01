@@ -223,15 +223,18 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
      * @param       array           $paymentParams      Payment plugin config
      * @param       jshopOrder      $order              Joomla order
      */
-    protected function startSale($paymentConfig, jshopOrder $order)
+    protected function startSale($paymentConfig, jshopOrder $order, array $card = array())
     {
         $this->useConfig($paymentConfig);
 
         try
         {
-            $response = $this
-                ->getPaymentAggregate($paymentConfig)
-                ->startSale($order, $this->getReturnUrl($order), $this->getCallbackUrl($order));
+            $aggregate = $this->getPaymentAggregate($paymentConfig);
+            if (!empty($card))
+            {
+                $aggregate->setCreditCard($card);
+            }
+            $response = $aggregate->startSale($order, $this->getReturnUrl($order), $this->getCallbackUrl($order));
         }
         catch (Exception $e)
         {

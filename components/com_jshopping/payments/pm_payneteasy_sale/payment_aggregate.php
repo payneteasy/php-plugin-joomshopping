@@ -12,13 +12,41 @@ class SalePaymentAggregate extends AbstractPaymentAggregate
     protected $initialApiMethod = 'sale';
 
     /**
+     * Card entered on the card form, kept in memory for this request only
+     *
+     * @var array|null
+     */
+    protected $creditCard = null;
+
+    /**
+     * Sets the card for the sale request
+     *
+     * @param       array       $card       Card data from the card form
+     */
+    public function setCreditCard(array $card)
+    {
+        $this->creditCard = $card;
+    }
+
+    /**
      * {@inheritdoc}
      */
     protected function getPaymentTransaction(jshopOrder $joomlaOrder, $redirectUrl = null, $callbackUrl = null)
     {
         $paynetTransaction = parent::getPaymentTransaction($joomlaOrder, $redirectUrl, $callbackUrl);
 
-        $this->addCreditCardData($paynetTransaction, $joomlaOrder);
+        if (is_array($this->creditCard))
+        {
+            $paynetTransaction
+                ->getPayment()
+                ->getCreditCard()
+                ->setCardPrintedName($this->creditCard['credit_card_owner'])
+                ->setCreditCardNumber($this->creditCard['credit_card_number'])
+                ->setExpireMonth($this->creditCard['credit_card_expire_month'])
+                ->setExpireYear(substr($this->creditCard['credit_card_expire_year'], 2))
+                ->setCvv2($this->creditCard['credit_card_cvv2'])
+            ;
+        }
 
         return $paynetTransaction;
     }
@@ -34,7 +62,14 @@ class SalePaymentAggregate extends AbstractPaymentAggregate
     {
         $this->forgetCardData($joomlaOrder);
 
-        return parent::startSale($joomlaOrder, $returnUrl, $callbackUrl);
+        try
+        {
+            return parent::startSale($joomlaOrder, $returnUrl, $callbackUrl);
+        }
+        finally
+        {
+            $this->creditCard = null;
+        }
     }
 
     /**
