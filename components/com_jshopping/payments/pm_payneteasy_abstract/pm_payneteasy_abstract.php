@@ -344,6 +344,14 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
 
         if ($response->isProcessing())
         {
+            // The bank asks for 3-D Secure: its page comes in the status answer and
+            // sends the customer to the return URL when it is passed
+            if ($response->hasHtml())
+            {
+                $this->showGatewayHtml($response->getHtml());
+                return;
+            }
+
             $this->showPaymentStatusUpdater($order);
             return;
         }
@@ -601,6 +609,28 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     protected function finishOrder(jshopOrder $order)
     {
         $this->redirect($this->getActionUrl('return', $order));
+    }
+
+    /**
+     * Shows the page that the gateway sent (3-D Secure of the bank) on its own,
+     * without the shop template, and ends the request
+     *
+     * @param       string      $html       Page from the gateway status answer
+     */
+    protected function showGatewayHtml($html)
+    {
+        \JFactory::getSession()->set('jshop_send_end_form', 0);
+
+        while (ob_get_level() > 0)
+        {
+            ob_end_clean();
+        }
+
+        header('Content-Type: text/html; charset=UTF-8');
+        header('Cache-Control: no-store, private');
+        echo $html;
+
+        \JFactory::getApplication()->close();
     }
 
     /**
