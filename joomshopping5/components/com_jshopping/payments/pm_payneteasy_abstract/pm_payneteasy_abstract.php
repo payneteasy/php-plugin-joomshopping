@@ -250,6 +250,11 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     {
         $this->useConfig($paymentParams);
 
+        if ($result = $this->processedOrderResult($paymentParams, $order))
+        {
+            return $result;
+        }
+
         $this->loadPaymentStatus($order);
 
         // The customer return and the gateway callback both land here. Once the
@@ -603,6 +608,41 @@ $paymentStatus = $db->loadObject();
             // until the status request gives its result
             $order->transaction_status = 'processing';
         }
+    }
+
+    /**
+     * The answer for an order that no longer waits for payment, or NULL while it waits.
+     *
+     * The return URL and the notification may come again at any time after the
+     * payment: a paid order keeps its status, a declined one stays declined, and
+     * an order the shop has moved to another status (refunded, cancelled,
+     * shipped) is not changed by them.
+     *
+     * @param       array           $paymentParams      Payment plugin config
+     * @param       object          $order              Joomla order
+     *
+     * @return      array|null                          [<check_result_code>, <check_result_message>]
+     */
+    protected function processedOrderResult($paymentParams, $order)
+    {
+        $status = (int) $order->order_status;
+
+        if ($status === (int) ($paymentParams['transaction_pending_status'] ?? 0))
+        {
+            return null;
+        }
+
+        if ($status === (int) ($paymentParams['transaction_end_status'] ?? 0))
+        {
+            return array(1, '');
+        }
+
+        if ($status === (int) ($paymentParams['transaction_failed_status'] ?? 0))
+        {
+            return array(3, \JText::_('JSHOP_PAYNETEASY_PAYMENT_DECLINED'));
+        }
+
+        return array(0, \JText::_('JSHOP_PAYNETEASY_ORDER_PROCESSED'));
     }
 
     protected function getReturnUrl(OrderTable $order)

@@ -218,6 +218,11 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
     {
         $this->useConfig($paymentParams);
 
+        if ($result = $this->processedOrderResult($paymentParams, $order))
+        {
+            return $result;
+        }
+
         // The return URL can be opened by anyone: never trust it, ask the gateway.
         $this->loadPaymentStatus($order);
 
