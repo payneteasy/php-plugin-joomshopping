@@ -22,6 +22,15 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     const STATUS_UNKNOWN = 'unknown';
 
     /**
+     * TRUE when the gateway could not be asked about the payment while a gateway
+     * notification was processed: the notification is answered with an error,
+     * so the gateway may send it again.
+     *
+     * @var boolean
+     */
+    protected $retryNotification = false;
+
+    /**
      * Payment aggregate class
      *
      * @var string
@@ -260,6 +269,10 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         {
             $this->logException($e);
             $this->savePaymentStatus($order, true);
+
+            // Notification data that did not pass the validation is not repeated;
+            // a gateway or network error is
+            $this->retryNotification = !($e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException);
 
             // An error is not a decline: leave the order status unchanged.
             return array(0, _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
@@ -602,6 +615,14 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     public function nofityFinish($pmconfigs, $order, $rescode)
     {
         header('Content-Type: text/plain; charset=UTF-8');
+
+        if ($this->retryNotification)
+        {
+            http_response_code(503);
+            echo 'error';
+            exit;
+        }
+
         echo 'OK';
         exit;
     }

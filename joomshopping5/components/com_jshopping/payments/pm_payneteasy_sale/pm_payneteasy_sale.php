@@ -245,6 +245,9 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
             $this->logException($e);
             $this->savePaymentStatus($order, true);
 
+            // The gateway could not be asked: a notification is answered with an error
+            $this->retryNotification = true;
+
             return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED'));
         }
 
