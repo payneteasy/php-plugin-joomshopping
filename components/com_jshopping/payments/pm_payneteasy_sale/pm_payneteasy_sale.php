@@ -216,6 +216,14 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
     {
         $this->useConfig($paymentParams);
 
+        // The customer return and the gateway notification may come together: one
+        // request at a time checks and changes the order
+        if (!$this->lockOrderResult($order))
+        {
+            $this->retryNotification = true;
+            return array(0, _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+        }
+
         if ($result = $this->processedOrderResult($paymentParams, $order))
         {
             return $result;

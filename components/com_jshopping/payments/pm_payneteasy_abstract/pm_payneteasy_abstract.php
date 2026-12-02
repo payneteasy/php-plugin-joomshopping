@@ -248,6 +248,14 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     {
         $this->useConfig($paymentParams);
 
+        // The customer return and the gateway notification may come together: one
+        // request at a time checks and changes the order
+        if (!$this->lockOrderResult($order))
+        {
+            $this->retryNotification = true;
+            return array(0, _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+        }
+
         if ($result = $this->processedOrderResult($paymentParams, $order))
         {
             return $result;
@@ -586,6 +594,37 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             // until the status request gives its result
             $order->transaction_status = 'processing';
         }
+    }
+
+    /**
+     * Takes the lock of the order for its payment result and reads its status again.
+     *
+     * The lock is held until the end of the request: JoomShopping saves the new order
+     * status after checkTransaction() returns, and a parallel request must see it.
+     * MySQL releases the lock when the request closes its database connection.
+     *
+     * @param       object          $order          Joomla order
+     *
+     * @return      boolean                         FALSE if another request holds it too long
+     */
+    protected function lockOrderResult($order)
+    {
+        $db = \JFactory::getDbo();
+        $db->setQuery('SELECT GET_LOCK(' . $db->quote('pne_jshop_order_' . (int) $order->order_id) . ', 30)');
+        if ((int) $db->loadResult() !== 1)
+        {
+            return false;
+        }
+
+        // The order may have been changed while this request waited
+        $db->setQuery('SELECT order_status FROM #__jshopping_orders WHERE order_id = ' . (int) $order->order_id);
+        $status = $db->loadResult();
+        if ($status !== null)
+        {
+            $order->order_status = $status;
+        }
+
+        return true;
     }
 
     /**
