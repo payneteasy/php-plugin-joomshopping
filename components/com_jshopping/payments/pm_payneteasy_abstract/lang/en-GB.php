@@ -38,3 +38,4 @@ define('_JSHOP_PAYNETEASY_PENDING_STATUS_ERROR',            'Default order statu
 define('_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED',              'Payment not passed');
 define('_JSHOP_PAYNETEASY_PAYMENT_DECLINED',                'Payment declined');
 define('_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN',                 'The payment result is not known yet. Please contact the store before paying again.');
+define('_JSHOP_PAYNETEASY_ORDER_PROCESSED',                 'The order has already been processed.');
