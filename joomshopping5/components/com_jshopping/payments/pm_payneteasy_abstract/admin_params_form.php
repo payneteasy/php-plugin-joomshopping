@@ -38,12 +38,15 @@
                     <?php print \JText::_('JSHOP_PAYNETEASY_SIGNING_KEY'); ?>
                 </td>
                 <td>
+                    <input type="hidden" name="pm_params[signing_key]" value="<?php print htmlspecialchars((string) $params['signing_key'], ENT_QUOTES, 'UTF-8') ?>" />
                     <input
-                        type="text"
+                        type="password"
                         class="inputbox"
-                        name="pm_params[signing_key]"
+                        name="pm_params[signing_key_new]"
                         size="45"
-                        value="<?php print htmlspecialchars((string) ($params['signing_key'] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
+                        value=""
+                        autocomplete="new-password"
+                        placeholder="<?php print $keySaved ? '********' : '' ?>"
                     />
                     <?php print JHTML::tooltip(\JText::_('JSHOP_PAYNETEASY_SIGNING_KEY_DESCRIPTION')); ?>
                 </td>

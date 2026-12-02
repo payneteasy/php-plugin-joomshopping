@@ -123,6 +123,11 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             $params['site_url'] = \JURI::root();
         }
 
+        // The form keeps the signing key encrypted and never shows it
+        $savedKey = (string) (self::withSigningKey($params)['signing_key'] ?? '');
+        $params['signing_key'] = $savedKey === '' ? '' : 'enc:' . self::encryptKey($savedKey);
+        $keySaved = $savedKey !== '';
+
         $gatewayModeList = static::$gatewayModeList;
 
         require_once __DIR__ . '/admin_params_form.php';
@@ -477,7 +482,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
 
         if (!$paynetProcessorAggregate)
         {
-            $paynetProcessorAggregate = new static::$aggregateClass($paymentConfig);
+            $paynetProcessorAggregate = new static::$aggregateClass(self::withSigningKey($paymentConfig));
         }
 
         return $paynetProcessorAggregate;
@@ -650,6 +655,75 @@ $paymentStatus = $db->loadObject();
     }
 
     /**
+     * The payment config with the signing key to use: a new key typed in the settings
+     * form, otherwise the key kept in the form in encrypted form, otherwise the key as
+     * saved by an older version.
+     *
+     * @param       array       $paymentConfig      Payment plugin config
+     *
+     * @return      array
+     */
+    protected static function withSigningKey(array $paymentConfig)
+    {
+        $new = trim((string) ($paymentConfig['signing_key_new'] ?? ''));
+        $key = (string) ($paymentConfig['signing_key'] ?? '');
+
+        if ($new !== '')
+        {
+            $paymentConfig['signing_key'] = $new;
+        }
+        elseif (strpos($key, 'enc:') === 0)
+        {
+            $paymentConfig['signing_key'] = self::decryptKey(substr($key, 4));
+        }
+        unset($paymentConfig['signing_key_new']);
+
+        return $paymentConfig;
+    }
+
+    /**
+     * Encrypts the signing key for the settings form with the secret of the site:
+     * the form keeps it without showing it.
+     *
+     * @param       string      $key        Signing key
+     *
+     * @return      string
+     */
+    protected static function encryptKey($key)
+    {
+        $iv     = random_bytes(12);
+        $cipher = openssl_encrypt((string) $key, 'aes-256-gcm', self::formKey(), OPENSSL_RAW_DATA, $iv, $tag);
+
+        return base64_encode($iv . $tag . $cipher);
+    }
+
+    /**
+     * @param       string      $data       Encrypted key from the settings form
+     *
+     * @return      string                  The key, or an empty string if it cannot be decrypted
+     */
+    protected static function decryptKey($data)
+    {
+        $raw = base64_decode((string) $data, true);
+        if ($raw === false || strlen($raw) < 29)
+        {
+            return '';
+        }
+
+        $key = openssl_decrypt(substr($raw, 28), 'aes-256-gcm', self::formKey(), OPENSSL_RAW_DATA, substr($raw, 0, 12), substr($raw, 12, 16));
+
+        return $key === false ? '' : $key;
+    }
+
+    /**
+     * @return      string      Encryption key derived from the secret of the site
+     */
+    protected static function formKey()
+    {
+        return hash('sha256', 'payneteasy-signing-key|' . \JFactory::getConfig()->get('secret'), true);
+    }
+
+    /**
      * The answer for an order that no longer waits for payment, or NULL while it waits.
      *
      * The return URL and the notification may come again at any time after the
@@ -818,7 +892,7 @@ $paymentStatus = $db->loadObject();
     {
         if (is_array($paymentConfig))
         {
-            $this->activeConfig = $paymentConfig;
+            $this->activeConfig = self::withSigningKey($paymentConfig);
         }
     }
 
