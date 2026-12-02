@@ -177,6 +177,36 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     }
 
     /**
+     * Called by JoomShopping before it cancels an order (act=cancel). The core
+     * cancels before it checks the order hash, so the plugin checks it here:
+     * only a cancel link of this order (with its hash) cancels it, and a paid
+     * order is never cancelled this way.
+     *
+     * @param       array           $pmconfigs          Payment plugin config
+     * @param       OrderTable      $order              Order
+     * @param       mixed           $pm_method          Payment method
+     */
+    public function beforeCancel($pmconfigs, $order, $pm_method)
+    {
+        $hash = \JFactory::getApplication()->input->getString('hash', '');
+        $hash = is_scalar($hash) ? (string) $hash : '';
+
+        $probe = clone $order;
+        $this->loadPaymentStatus($probe);
+
+        $paidStatus = (int) ($pmconfigs['transaction_end_status'] ?? 0);
+        $isPaid     = $probe->transaction_status === 'approved'
+                   || ($paidStatus > 0 && (int) $order->order_status === $paidStatus);
+
+        if ((string) $order->order_hash === '' || !hash_equals((string) $order->order_hash, $hash) || $isPaid)
+        {
+            \Joomla\Component\Jshopping\Site\Helper\Helper::saveToLog('payment.log', 'PaynetEasy: cancel of order ' . (int) $order->order_id
+                . ($isPaid ? ' refused, the order is paid' : ' refused, wrong order hash'));
+            \JFactory::getApplication()->redirect(\Joomla\CMS\Uri\Uri::root());
+        }
+    }
+
+    /**
      * Finish payment
      *
      * @param       array           $paymentParams      Payment plugin config
