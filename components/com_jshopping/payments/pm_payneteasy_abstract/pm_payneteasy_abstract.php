@@ -146,9 +146,31 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             return;
         }
 
+        // A sale whose result is not known may have been paid: no new payment form
+        $state = clone $order;
+        $this->loadPaymentStatus($state);
+        if ($state->transaction_status === self::STATUS_UNKNOWN)
+        {
+            $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+            return;
+        }
+
         $response = $this->startSale($paymentConfig, $order);
 
-        $this->redirect($response->getRedirectUrl());
+        // No answer from the gateway: startSale() has shown the message already
+        if (!$response)
+        {
+            return;
+        }
+
+        $redirectUrl = (string) $response->getRedirectUrl();
+        if ($redirectUrl === '')
+        {
+            $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED'));
+            return;
+        }
+
+        $this->redirect($redirectUrl);
     }
 
     /**
