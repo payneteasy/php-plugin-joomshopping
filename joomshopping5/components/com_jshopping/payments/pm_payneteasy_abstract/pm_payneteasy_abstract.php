@@ -564,6 +564,9 @@ $paymentStatus = $db->loadObject();
         if (hash_equals($control, strtolower($field('control'))))
         {
             $order->paynet_order_id = $paynetId;
+            // "unknown" is not a status of the library: the sale is in progress
+            // until the status request gives its result
+            $order->transaction_status = 'processing';
         }
     }
 
