@@ -31,6 +31,13 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     protected $retryNotification = false;
 
     /**
+     * TRUE when the sale was not sent because the customer data did not pass the checks.
+     *
+     * @var boolean
+     */
+    protected $saleRefused = false;
+
+    /**
      * Payment aggregate class
      *
      * @var string
@@ -340,6 +347,17 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
                 $order->transaction_status = self::STATUS_UNKNOWN;
                 $this->savePaymentStatus($order);
                 $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
+
+                return;
+            }
+
+
+            // The customer data did not pass the checks of the library (e.g. no phone or
+            // postcode): nothing was sent, the order is kept and the customer is told why
+            if ($e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException)
+            {
+                $this->saleRefused = true;
+                $this->showError(_JSHOP_PAYNETEASY_CUSTOMER_DATA_INVALID);
 
                 return;
             }

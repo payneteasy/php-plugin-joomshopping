@@ -1,31 +1,19 @@
+-- Added once: a repeated installation does not add the payment method again
 INSERT INTO `#__jshopping_payment_method`
-SET
-	`payment_code`          = 'PaynetEasy sale form',
-	`payment_class`         = 'pm_payneteasy_saleform',
-	`payment_publish`       = 0,
-	`payment_ordering`      = 0,
-	`payment_type`          = 2,
-	`price`                 = 0.00,
-	`price_type`            = 1,
-	`tax_id`                = -1,
-	`show_descr_in_email`   = 0,
-	`name_en-GB`            = 'PaynetEasy sale form',
-	`name_de-DE`            = 'PaynetEasy sale form'
+	(`payment_code`, `payment_class`, `payment_publish`, `payment_ordering`, `payment_type`,
+	 `price`, `price_type`, `tax_id`, `show_descr_in_email`, `name_en-GB`, `name_de-DE`)
+SELECT 'PaynetEasy sale form', 'pm_payneteasy_saleform', 0, 0, 2, 0.00, 1, -1, 0, 'PaynetEasy sale form', 'PaynetEasy sale form'
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `#__jshopping_payment_method` WHERE `payment_class` = 'pm_payneteasy_saleform')
 ;
 
+-- Added once: a repeated installation does not add the payment method again
 INSERT INTO `#__jshopping_payment_method`
-SET
-	`payment_code`          = 'PaynetEasy sale',
-	`payment_class`         = 'pm_payneteasy_sale',
-	`payment_publish`       = 0,
-	`payment_ordering`      = 0,
-	`payment_type`          = 2,
-	`price`                 = 0.00,
-	`price_type`            = 1,
-	`tax_id`                = -1,
-	`show_descr_in_email`   = 0,
-	`name_en-GB`            = 'PaynetEasy sale',
-	`name_de-DE`            = 'PaynetEasy sale'
+	(`payment_code`, `payment_class`, `payment_publish`, `payment_ordering`, `payment_type`,
+	 `price`, `price_type`, `tax_id`, `show_descr_in_email`, `name_en-GB`, `name_de-DE`)
+SELECT 'PaynetEasy sale', 'pm_payneteasy_sale', 0, 0, 2, 0.00, 1, -1, 0, 'PaynetEasy sale', 'PaynetEasy sale'
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `#__jshopping_payment_method` WHERE `payment_class` = 'pm_payneteasy_sale')
 ;
 
 CREATE TABLE IF NOT EXISTS `#__jshopping_payment_method_payneteasy`

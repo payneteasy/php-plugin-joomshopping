@@ -39,3 +39,4 @@ define('_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED',              'Payment not passed'
 define('_JSHOP_PAYNETEASY_PAYMENT_DECLINED',                'Payment declined');
 define('_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN',                 'The payment result is not known yet. Please contact the store before paying again.');
 define('_JSHOP_PAYNETEASY_ORDER_PROCESSED',                 'The order has already been processed.');
+define('_JSHOP_PAYNETEASY_CUSTOMER_DATA_INVALID',         'The payment cannot be started: the order needs a phone number, a postcode, an address (up to 50 characters) and a city. Please contact the store.');

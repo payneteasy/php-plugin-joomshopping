@@ -138,6 +138,12 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     }
                 }
 
+                // The sale was not sent: there is no result to wait for
+                if ($this->saleRefused)
+                {
+                    break;
+                }
+
                 $this->showPaymentStatusUpdater($order);
                 break;
             }
