@@ -19,7 +19,7 @@
 
 ## Системные требования
 
-* PHP 5.3 - 5.5
+* PHP 7.1 или новее (вариант для Joomla 5 — PHP 8.1 или новее)
 * [Расширение curl](http://php.net/manual/en/book.curl.php)
 * [Joomla](http://www.joomla.org/download.html) 3.x (плагин тестировался с версией 3.1)
 * [JoomShopping](http://joomshopping.pro/download/component.html) 4.x (плагин тестировался с версией 4.3)
@@ -31,6 +31,8 @@
 2. Клонируйте репозиторий с плагином: `composer create-project payneteasy/php-plugin-joomshopping --stability=dev --prefer-dist`
 3. Перейдите в папку плагина: `cd php-plugin-joomshopping`
 4. Упакуйте плагин в архив: `composer archive --format=zip`
+
+Вариант для Joomla 3 подключает библиотеку из `components/vendor/autoload.php`: этой папки нет в репозитории, её создаёт `composer install` (версия библиотеки — по `composer.lock`). Устанавливайте вариант для Joomla 3 только из пакета, собранного так.
 
 ## Установка, настройка, удаление плагина
 
