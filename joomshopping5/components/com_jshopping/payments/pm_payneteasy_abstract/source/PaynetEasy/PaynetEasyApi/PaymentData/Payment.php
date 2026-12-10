@@ -91,6 +91,13 @@ class Payment extends Data
     protected $comment;
 
     /**
+     * Merchant data, returned by the gateway in the form callbacks
+     *
+     * @var string
+     */
+    protected $merchantData;
+
+    /**
      * Payment status
      *
      * @var string
@@ -539,7 +546,31 @@ class Payment extends Data
     }
 
     /**
+     * @return      string
+     */
+    public function getMerchantData()
+    {
+        return $this->merchantData;
+    }
+
+    /**
+     * @param       string      $merchantData
+     *
+     * @return      self
+     */
+    public function setMerchantData($merchantData)
+    {
+        $this->merchantData = $merchantData;
+
+        return $this;
+    }
+
+    /**
      * True, is payment is paid up
+     *
+     * The payment status is the requested operation (preauth, capture), not its result:
+     * it stays after a declined or failed request. The result of the operation is the
+     * status of the payment transaction (PaymentTransaction::isApproved()).
      *
      * @return      boolean
      */
@@ -549,7 +580,8 @@ class Payment extends Data
     }
 
     /**
-     * True, if funds returned to customer
+     * True, if a return of funds is requested (the result of the return is the
+     * status of the payment transaction, see isPaid())
      */
     public function isReturned()
     {

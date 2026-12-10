@@ -103,24 +103,38 @@ class Validator
     const LONG_STRING   = 'long_string';
 
     /**
+     * Validate value as a long description (up to 65000 characters)
+     */
+    const DPN_STRING    = 'dpn_string';
+
+    /**
+     * Validate value as a string of any length that is not empty
+     */
+    const BIG_STRING    = 'big_string';
+
+    /**
      * Regular expressions for some validation rules
      *
      * @var array
      */
     static protected $ruleRegExps = array
     (
-        self::PHONE                 => '#^[0-9\-\+\(\)\s]{6,15}$#i',
-        self::AMOUNT                => '#^[0-9\.]{1,11}$#i',
-        self::CURRENCY              => '#^[A-Z]{1,3}$#i',
-        self::CVV2                  => '#^[\S\s]{3,4}$#i',
-        self::ZIP_CODE              => '#^[\S\s]{1,10}$#i',
-        self::YEAR                  => '#^[0-9]{1,2}$#i',
-        self::DATE                  => '#^[0-9]{6}$#i',
-        self::SSN                   => '#^[0-9]{1,4}$#i',
-        self::CREDIT_CARD_NUMBER    => '#^[0-9]{1,20}$#i',
-        self::ID                    => '#^[\S\s]{1,20}$#i',
-        self::MEDIUM_STRING         => '#^[\S\s]{1,50}$#i',
-        self::LONG_STRING           => '#^[\S\s]{1,128}$#i'
+        // The lengths are counted in characters (u): a Cyrillic letter is one character
+        // D: the end of the value is the end of the string (no trailing line break)
+        self::PHONE                 => '#^[0-9\-\+\(\)\s]{6,15}$#iuD',
+        self::AMOUNT                => '#^(?=.{1,11}$)[0-9]+(?:\.[0-9]+)?$#iD',
+        self::CURRENCY              => '#^[A-Z]{1,3}$#iD',
+        self::CVV2                  => '#^[\S\s]{3,4}$#iuD',
+        self::ZIP_CODE              => '#^[\S\s]{1,10}$#iuD',
+        self::YEAR                  => '#^[0-9]{1,2}$#iD',
+        self::DATE                  => '#^[0-9]{6}$#iD',
+        self::SSN                   => '#^[0-9]{1,4}$#iD',
+        self::CREDIT_CARD_NUMBER    => '#^[0-9]{1,20}$#iD',
+        self::ID                    => '#^[\S\s]{1,20}$#iuD',
+        self::MEDIUM_STRING         => '#^[\S\s]{1,50}$#iuD',
+        self::LONG_STRING           => '#^[\S\s]{1,128}$#iuD',
+        self::DPN_STRING            => '#^[\S\s]{1,65000}$#iuD',
+        self::BIG_STRING            => '#^[\S\s]+$#iD'
     );
 
     /**
@@ -164,17 +178,17 @@ class Validator
             }
             case self::MONTH:
             {
-                $valid = in_array($value, range(1, 12));
+                $valid = is_scalar($value) && preg_match('/^(?:0?[1-9]|1[0-2])$/D', (string) $value) === 1;
                 break;
             }
             case self::COUNTRY:
             {
-                $valid = RegionFinder::hasCountryByCode($value);
+                $valid = is_scalar($value) && RegionFinder::hasCountryByCode((string) $value);
                 break;
             }
             case self::STATE:
             {
-                $valid = RegionFinder::hasStateByCode($value);
+                $valid = is_scalar($value) && RegionFinder::hasStateByCode((string) $value);
                 break;
             }
             default:
@@ -206,7 +220,14 @@ class Validator
 
     static protected function validateByRegExp($value, $regExp, $failOnError = true)
     {
-        $valid = filter_var($value, FILTER_VALIDATE_REGEXP,
+        // A value that is not valid UTF-8 is checked by the same rule in bytes
+        if (is_string($value) && @preg_match('//u', $value) !== 1)
+        {
+            $regExp = static::withoutUnicodeFlag($regExp);
+        }
+
+        // Arrays and objects never match a rule
+        $valid = !is_scalar($value) ? false : filter_var($value, FILTER_VALIDATE_REGEXP,
                             array('options' => array('regexp' => $regExp)));
 
         if ($valid !== false)
@@ -221,5 +242,27 @@ class Validator
         {
             return false;
         }
+    }
+
+    /**
+     * Removes the u modifier from a regular expression
+     *
+     * @param       string      $regExp     Regular expression with delimiters and modifiers
+     *
+     * @return      string
+     */
+    static protected function withoutUnicodeFlag($regExp)
+    {
+        $regExp     = (string) $regExp;
+        $closing    = array('(' => ')', '[' => ']', '{' => '}', '<' => '>');
+        $delimiter  = substr(ltrim($regExp), 0, 1);
+        $position   = strrpos($regExp, isset($closing[$delimiter]) ? $closing[$delimiter] : $delimiter);
+
+        if ($delimiter === '' || $position === false)
+        {
+            return $regExp;
+        }
+
+        return substr($regExp, 0, $position + 1) . str_replace('u', '', substr($regExp, $position + 1));
     }
 }
