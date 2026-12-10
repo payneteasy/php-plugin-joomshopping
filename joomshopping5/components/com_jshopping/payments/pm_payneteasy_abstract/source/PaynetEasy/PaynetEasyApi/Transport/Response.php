@@ -43,12 +43,18 @@ class Response extends ArrayObject
 
     public function __construct($response = array())
     {
-        // Request data may hold arrays (x[]=1): only strings are trimmed
-        parent::__construct(array_map(function ($value)
+        // Request data may hold arrays (x[]=1): only scalar values are kept, strings are trimmed
+        $values = array();
+
+        foreach ((array) $response as $key => $value)
         {
-            return is_string($value) ? trim($value) : $value;
-        },
-        (array) $response));
+            if (is_scalar($value))
+            {
+                $values[$key] = is_string($value) ? trim($value) : $value;
+            }
+        }
+
+        parent::__construct($values);
     }
 
     /**
@@ -87,7 +93,7 @@ class Response extends ArrayObject
      */
     public function hasHtml()
     {
-        return strlen($this->getHtml()) > 0;
+        return strlen((string) $this->getHtml()) > 0;
     }
 
     /**
@@ -97,7 +103,7 @@ class Response extends ArrayObject
      */
     public function hasRedirectUrl()
     {
-        return strlen($this->getRedirectUrl()) > 0;
+        return strlen((string) $this->getRedirectUrl()) > 0;
     }
 
     /**
@@ -147,7 +153,7 @@ class Response extends ArrayObject
      */
     public function getType()
     {
-        return strtolower($this->getValue('type'));
+        return strtolower($this->getString('type'));
     }
 
     /**
@@ -157,13 +163,15 @@ class Response extends ArrayObject
      */
     public function getStatus()
     {
-        if (   !strlen($this->getValue('status'))
+        // The gateway answers to payment form and asynchronous requests without a status:
+        // such an answer is "processing", the result comes with the status request or the callback
+        if (   !strlen($this->getString('status'))
             && !in_array($this->getType(), array('validation-error', 'error')))
         {
             $this->offsetSet('status', 'processing');
         }
 
-        return strtolower($this->getValue('status'));
+        return strtolower($this->getString('status'));
     }
 
     /**
@@ -288,7 +296,7 @@ class Response extends ArrayObject
     {
         if($this->isError() || $this->isDeclined())
         {
-            return new PaynetException($this->getErrorMessage(), $this->getErrorCode());
+            return new PaynetException((string) $this->getErrorMessage(), (int) $this->getErrorCode());
         }
         else
         {
@@ -324,6 +332,20 @@ class Response extends ArrayObject
      *
      * @return      string|integer|null                 Index value or null if index not exists
      */
+    /**
+     * A field as a string: a missing field or an array (x[]=1 in request data) is ''
+     *
+     * @param       string      $index      Field name
+     *
+     * @return      string
+     */
+    protected function getString($index)
+    {
+        $value = $this->getValue($index);
+
+        return is_scalar($value) ? (string) $value : '';
+    }
+
     protected function getValue($index)
     {
         if($this->offsetExists($index))

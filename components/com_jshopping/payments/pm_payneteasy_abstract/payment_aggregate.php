@@ -5,6 +5,8 @@ namespace PaynetEasy\PaynetEasyApi;
 use PaynetEasy\PaynetEasyApi\PaymentData\PaymentTransaction;
 use PaynetEasy\PaynetEasyApi\PaymentProcessor;
 use PaynetEasy\PaynetEasyApi\Transport\CallbackResponse;
+use PaynetEasy\PaynetEasyApi\Transport\GatewayClientInterface;
+use PaynetEasy\PaynetEasyApi\Transport\Request;
 use PaynetEasy\PaynetEasyApi\Exception\ValidationException;
 use PaynetEasy\PaynetEasyApi\Util\Validator;
 use PaynetEasy\PaynetEasyApi\Util\RegionFinder;
@@ -39,6 +41,13 @@ abstract class AbstractPaymentAggregate
     protected $initialApiMethod;
 
     /**
+     * Gateway client wrapper that notes the request
+     *
+     * @var RequestRecordingClient
+     */
+    protected $requestRecorder;
+
+    /**
      * @param       array       $paymentConfig          Config for payment method
      */
     public function __construct(array $paymentConfig)
@@ -50,6 +59,11 @@ abstract class AbstractPaymentAggregate
 
         $this->paymentConfig    = $paymentConfig;
         $this->paymentProcessor = new PaymentProcessor;
+        // Callback validation errors must be thrown, not passed to the handler as a result
+        $this->paymentProcessor->setErrorCallbackThrows(true);
+        // Remembers that a request was passed to the gateway client (see wasRequestMade)
+        $this->requestRecorder = new RequestRecordingClient($this->paymentProcessor->getGatewayClient());
+        $this->paymentProcessor->setGatewayClient($this->requestRecorder);
     }
 
     /**
@@ -64,6 +78,7 @@ abstract class AbstractPaymentAggregate
      */
     public function startSale(jshopOrder $joomlaOrder, $returnUrl, $callbackUrl = null)
     {
+        $this->requestRecorder->reset();
         $paynetTransaction = $this->getPaymentTransaction($joomlaOrder, $returnUrl, $callbackUrl);
 
         try
@@ -78,6 +93,17 @@ abstract class AbstractPaymentAggregate
         }
 
         return $response;
+    }
+
+    /**
+     * True if the last startSale() passed a request to the gateway client. A validation
+     * error after that is the check of the gateway answer: the sale may have been made.
+     *
+     * @return      bool
+     */
+    public function wasRequestMade()
+    {
+        return $this->requestRecorder->called;
     }
 
     /**
@@ -337,5 +363,49 @@ abstract class AbstractPaymentAggregate
         $joomlaOrder->paynet_order_id     = $payment->getPaynetId();
         $joomlaOrder->transaction_status  = $paynetTransaction->getStatus();
         $joomlaOrder->payment_status      = $payment->getStatus();
+    }
+}
+
+/**
+ * Passes requests to the gateway client and notes that one was made
+ */
+class RequestRecordingClient implements GatewayClientInterface
+{
+    /**
+     * @var bool
+     */
+    public $called = false;
+
+    /**
+     * @var GatewayClientInterface
+     */
+    protected $client;
+
+    public function __construct(GatewayClientInterface $client)
+    {
+        $this->client = $client;
+    }
+
+    public function reset()
+    {
+        $this->called = false;
+    }
+
+    public function makeRequest(Request $request)
+    {
+        $this->called = true;
+
+        try
+        {
+            return $this->client->makeRequest($request);
+        }
+        catch (ValidationException $e)
+        {
+            // The client refused the request before sending it (e.g. no https gateway
+            // address): nothing left
+            $this->called = false;
+
+            throw $e;
+        }
     }
 }

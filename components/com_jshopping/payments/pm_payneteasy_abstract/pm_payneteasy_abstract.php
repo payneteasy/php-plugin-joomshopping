@@ -239,10 +239,14 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         $isPaid     = $probe->transaction_status === 'approved'
                    || ($paidStatus > 0 && (int) $order->order_status === $paidStatus);
 
-        if ((string) $order->order_hash === '' || !hash_equals((string) $order->order_hash, $hash) || $isPaid)
+        // A payment whose result is not known may have been approved: the order is not
+        // cancelled, the gateway notification decides
+        $isOpen = $probe->transaction_status === self::STATUS_UNKNOWN;
+
+        if ((string) $order->order_hash === '' || !hash_equals((string) $order->order_hash, $hash) || $isPaid || $isOpen)
         {
             if (function_exists('saveToLog')) saveToLog('payment.log', 'PaynetEasy: cancel of order ' . (int) $order->order_id
-                . ($isPaid ? ' refused, the order is paid' : ' refused, wrong order hash'));
+                . ($isPaid ? ' refused, the order is paid' : ($isOpen ? ' refused, the payment result is not known' : ' refused, wrong order hash')));
             \JFactory::getApplication()->redirect(\JUri::root());
         }
     }
@@ -338,11 +342,26 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         {
             $this->logException($e);
 
-            // No answer from the gateway (network error, timeout, empty answer): the sale may
-            // have been made. The order is left as it is and no new sale is started for it;
-            // a signed gateway notification can still attach the payment (checkTransaction).
-            if (    $e instanceof \PaynetEasy\PaynetEasyApi\Exception\RequestException
-                ||  $e instanceof \PaynetEasy\PaynetEasyApi\Exception\ResponseException)
+            // The request may have reached the gateway: a network error or timeout after the
+            // connection, an empty answer, or an answer that did not pass the checks of the
+            // library. The sale may have been made: the order is left as it is and no new sale
+            // is started for it; a signed gateway notification can still attach the payment
+            // (checkTransaction).
+            $requestMade = isset($aggregate) && $aggregate->wasRequestMade();
+
+            if ($e instanceof \PaynetEasy\PaynetEasyApi\Exception\RequestException)
+            {
+                // The gateway client knows when the connection was never ready
+                $requestMade = $e->isConnected();
+            }
+            elseif ($e instanceof \PaynetEasy\PaynetEasyApi\Exception\ResponseException)
+            {
+                $requestMade = true;
+            }
+
+            // Only the plain error of a gateway answer (error, decline) is a final result
+            if (    $requestMade
+                &&  get_class($e) !== \PaynetEasy\PaynetEasyApi\Exception\PaynetException::class)
             {
                 $order->transaction_status = self::STATUS_UNKNOWN;
                 $this->savePaymentStatus($order);
@@ -351,6 +370,14 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
                 return;
             }
 
+            // The request did not leave (no connection): the order is kept and can be paid again
+            if ($e instanceof \PaynetEasy\PaynetEasyApi\Exception\RequestException)
+            {
+                $this->saleRefused = true;
+                $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+
+                return;
+            }
 
             // The customer data did not pass the checks of the library (e.g. no phone or
             // postcode): nothing was sent, the order is kept and the customer is told why
@@ -522,9 +549,15 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             $order->transaction_status
         );
 
-        if ($alreadyExists)
+        // The row of an order exists after its first sale: a new sale replaces it (also with the
+        // empty fields), a later status change updates the fields that are set
+        $db = JFactory::getDbo();
+        $db->setQuery('SELECT COUNT(*) FROM ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
+            . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote($paymentStatus->client_id));
+
+        if ((int) $db->loadResult() > 0)
         {
-            $paymentStatus->store();
+            $paymentStatus->store(!$alreadyExists);
         }
         else
         {
@@ -746,6 +779,11 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             return array(1, '');
         }
 
+        // The order is not waiting for payment any more: a gateway notification is not applied, so
+        // the merchant can find it in the log if the payment was approved
+        if (function_exists('saveToLog')) saveToLog('payment.log', 'PaynetEasy: notification for order '
+            . (int) $order->order_id . ' that is not waiting for payment (status ' . $status . ')');
+
         if ($status === (int) ($paymentParams['transaction_failed_status'] ?? 0))
         {
             return array(3, _JSHOP_PAYNETEASY_PAYMENT_DECLINED);
@@ -805,6 +843,10 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
      */
     protected function showError($message)
     {
+        // The order stays as it is: opening step 6 again must not be taken for a return from
+        // the payment system, which cancels the order
+        \JFactory::getSession()->set('jshop_send_end_form', 0);
+
         JFactory::getApplication()->enqueueMessage($message, 'error');
     }
 

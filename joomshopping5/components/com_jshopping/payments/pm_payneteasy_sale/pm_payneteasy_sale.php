@@ -306,8 +306,4 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
         return array();
     }
 
-
-    function getSavePaymentParams(){
-        return true;
-    }
 }

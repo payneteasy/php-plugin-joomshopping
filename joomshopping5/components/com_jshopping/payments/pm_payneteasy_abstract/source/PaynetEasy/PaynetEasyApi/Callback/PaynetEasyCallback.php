@@ -26,10 +26,20 @@ class PaynetEasyCallback extends AbstractCallback
      */
     public function processCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse)
     {
+        return parent::processCallback($paymentTransaction, $callbackResponse);
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * The processor is set only for a checked callback
+     */
+    protected function updatePaymentTransaction(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse)
+    {
         $paymentTransaction->setProcessorType(PaymentTransaction::PROCESSOR_CALLBACK);
         $paymentTransaction->setProcessorName($callbackResponse->getType());
 
-        parent::processCallback($paymentTransaction, $callbackResponse);
+        parent::updatePaymentTransaction($paymentTransaction, $callbackResponse);
     }
 
     /**
@@ -37,9 +47,11 @@ class PaynetEasyCallback extends AbstractCallback
      */
     protected function validateCallback(PaymentTransaction $paymentTransaction, CallbackResponse $callbackResponse)
     {
-        if (!$paymentTransaction->isNew())
+        // A callback is processed while the payment is new or processing:
+        // the result of a finished transaction is not changed by a repeated callback
+        if ($paymentTransaction->isFinished())
         {
-            throw new ValidationException("Only new payment transaction can be processed");
+            throw new ValidationException("Only not finished payment transaction can be processed");
         }
 
         parent::validateCallback($paymentTransaction, $callbackResponse);

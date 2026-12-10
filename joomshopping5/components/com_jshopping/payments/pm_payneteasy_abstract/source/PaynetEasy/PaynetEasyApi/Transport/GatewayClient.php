@@ -74,11 +74,22 @@ class GatewayClient implements GatewayClientInterface
             $error_message  = "Error occurred. HTTP code: '{$error_code}'";
         }
 
-        curl_close($curl);
+        // The TLS connection was established (the request could have been read by the gateway),
+        // or request data was sent. CURLINFO_PRETRANSFER_TIME is not used: curl 8 reports a
+        // time for failed name resolution and refused connections too
+        $connected = curl_getinfo($curl, CURLINFO_APPCONNECT_TIME) > 0
+                  || curl_getinfo($curl, CURLINFO_REQUEST_SIZE) > 0;
+
+        if (PHP_VERSION_ID < 80000)
+        {
+            curl_close($curl); // no effect since PHP 8.0, deprecated in PHP 8.5
+        }
 
         if (!empty($error_message))
         {
-            throw new RequestException($error_message, $error_code);
+            $exception = new RequestException($error_message, $error_code);
+
+            throw $exception->setConnected($connected);
         }
         else
         {
@@ -125,17 +136,17 @@ class GatewayClient implements GatewayClientInterface
     {
         $validationErrors = array();
 
-        if (strlen($request->getApiMethod()) == 0)
+        if (strlen((string) $request->getApiMethod()) == 0)
         {
             $validationErrors[] = 'Request api method is empty';
         }
 
-        if (strlen($request->getEndPoint()) == 0 && strlen($request->getEndPointGroup()) === 0)
+        if (strlen((string) $request->getEndPoint()) == 0 && strlen((string) $request->getEndPointGroup()) === 0)
         {
             $validationErrors[] = 'Request end point is empty and request end point group is empty. Set one of them.';
         }
 
-        if (strlen($request->getEndPoint()) > 0 && strlen($request->getEndPointGroup()) > 0)
+        if (strlen((string) $request->getEndPoint()) > 0 && strlen((string) $request->getEndPointGroup()) > 0)
         {
             $validationErrors[] = 'Request end point was set and request end point group was set. Set only one of them.';
         }
@@ -175,7 +186,7 @@ class GatewayClient implements GatewayClientInterface
             $apiMethod = $request->getApiMethod();
         }
 
-        if (strlen($request->getEndPointGroup()) > 0)
+        if (strlen((string) $request->getEndPointGroup()) > 0)
         {
             $endPoint = "group/{$request->getEndPointGroup()}";
         }
