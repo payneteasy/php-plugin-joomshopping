@@ -73,7 +73,10 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     break;
                 }
 
-                if ($order->transaction_status === self::STATUS_UNKNOWN && !$this->isUnknownExpired($order))
+                // A card sale without an answer: the gateway is asked for it
+                $this->resolveUnknownMark($order);
+
+                if ($order->transaction_status === self::STATUS_UNKNOWN)
                 {
                     $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
                     break;
@@ -98,7 +101,10 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     break;
                 }
 
-                if ($order->transaction_status === self::STATUS_UNKNOWN && !$this->isUnknownExpired($order))
+                // A card sale without an answer: the gateway is asked for it
+                $this->resolveUnknownMark($order);
+
+                if ($order->transaction_status === self::STATUS_UNKNOWN)
                 {
                     $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
                     break;
@@ -126,19 +132,11 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                 try
                 {
                     $this->loadPaymentStatus($order);
-                    // A sale without an answer stops a new one until its mark expires
-                    if (    $locked
-                        &&  !in_array($order->transaction_status, array('approved', 'processing'), true)
-                        &&  ($order->transaction_status !== self::STATUS_UNKNOWN || $this->isUnknownExpired($order)))
+                    // A sale without an answer stops a new one until the gateway has shown that
+                    // it has no such sale (the payment fields are cleared then)
+                    $this->resolveUnknownMark($order);
+                    if ($locked && !in_array($order->transaction_status, array('approved', 'processing', self::STATUS_UNKNOWN), true))
                     {
-                        // The new sale starts like the first one: the state of the lost sale is not
-                        // a status of the library
-                        if ($order->transaction_status === self::STATUS_UNKNOWN)
-                        {
-                            $order->paynet_order_id    = null;
-                            $order->payment_status     = null;
-                            $order->transaction_status = null;
-                        }
 
                         $this->startSale($paymentConfig, $order, $card);
                     }
