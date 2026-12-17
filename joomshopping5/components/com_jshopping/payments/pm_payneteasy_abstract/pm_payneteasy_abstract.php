@@ -752,7 +752,33 @@ $paymentStatus = $db->loadObject();
             return;
         }
 
-        $found = $this->findLostSale($order);
+        // The time of the mark (a mark of an earlier version gets the time now)
+        $since = 0;
+        if ($this->hasUnknownSinceColumn())
+        {
+            try
+            {
+                $db = JFactory::getDbo();
+                $db->setQuery('SELECT ' . $db->quoteName('unknown_since') . ' FROM ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
+                    . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number));
+                $since = (int) $db->loadResult();
+            }
+            catch (\Throwable $e)
+            {
+                return;
+            }
+
+            // A mark of an earlier version gets the time now: it starts the 30 minutes, but it is not
+            // the time of the lost request, so no sale is attached to such a mark
+            if ($since <= 0)
+            {
+                $this->stampUnknown($order->order_number);
+                $since = time();
+                $legacy = true;
+            }
+        }
+
+        $found = $this->findLostSale($order, empty($legacy) ? $since : 0);
 
         if (is_string($found))
         {
@@ -760,30 +786,7 @@ $paymentStatus = $db->loadObject();
             return;
         }
 
-        if ($found !== false || !$this->hasUnknownSinceColumn())
-        {
-            return;
-        }
-
-        try
-        {
-            $db = JFactory::getDbo();
-            $db->setQuery('SELECT ' . $db->quoteName('unknown_since') . ' FROM ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
-                . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number));
-            $since = (int) $db->loadResult();
-        }
-        catch (\Throwable $e)
-        {
-            return;
-        }
-
-        if ($since <= 0)
-        {
-            $this->stampUnknown($order->order_number);
-            return;
-        }
-
-        if (time() - $since < self::UNKNOWN_TTL)
+        if ($found !== false || $since <= 0 || time() - $since < self::UNKNOWN_TTL)
         {
             return;
         }
@@ -804,7 +807,7 @@ $paymentStatus = $db->loadObject();
      * @return      string|boolean|null                 Gateway id of the sale; FALSE when the gateway has
      *                                                  no sale of the order; NULL without a usable answer
      */
-    protected function findLostSale($order)
+    protected function findLostSale($order, $since = 0)
     {
         $config   = (array) $this->activeConfig;
         $login    = (string) ($config['login'] ?? '');
@@ -858,6 +861,14 @@ $paymentStatus = $db->loadObject();
 
         if (preg_match('/^[0-9]{1,18}$/', $answerPaynetId))
         {
+            // Only the sale itself, of a mark with its own time
+            if ((int) $since <= 0 || strtolower($field('transaction-type')) !== 'sale')
+            {
+                $this->logException(new Exception('The sale found by the number of order ' . (int) $order->order_id . ' is not attached: '
+                    . ((int) $since <= 0 ? 'the mark has no time' : 'not a sale')));
+                return null;
+            }
+
             // The same order number may belong to another shop on the endpoint or to an old
             // database: only a sale of the amount and currency of this order is taken
             $amount        = $field('amount');
@@ -871,18 +882,23 @@ $paymentStatus = $db->loadObject();
                 return null;
             }
 
+            // The sale of the lost request was created around the time of its mark (the gateway
+            // gives the time with its zone)
+            $created = strtotime($field('transaction-date'));
+
             if (    (int) round((float) $amount * 100) !== (int) round((float) $order->order_total * 100)
-                ||  $currency !== $orderCurrency)
+                ||  $currency !== $orderCurrency
+                ||  !$created || $created < (int) $since - 600 || $created > (int) $since + 3600)
             {
-                $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the payment ' . $answerPaynetId . ' with the number of this order was found in the gateway, but its amount or currency differs from the order. It was not attached: check the payments in the PaynetEasy merchant interface.');
-                $this->logException(new Exception('The sale found by the number of order ' . (int) $order->order_id . ' has another amount or currency'));
+                $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the payment ' . $answerPaynetId . ' with the number of this order was found in the gateway, but its amount, currency or time does not match the request of this order. It was not attached: check the payments in the PaynetEasy merchant interface.');
+                $this->logException(new Exception('The sale found by the number of order ' . (int) $order->order_id . ' has another amount, currency or time'));
                 return null;
             }
 
             return $answerPaynetId;
         }
 
-        if ($field('status') === 'error' && stripos($answerError, 'ORDER_NOT_FOUND') !== false)
+        if ($field('status') === 'error' && $answerError === 'ORDER_NOT_FOUND')
         {
             return false;
         }
