@@ -184,7 +184,8 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         // A sale whose result is not known may have been paid: no new payment form
         $state = clone $order;
         $this->loadPaymentStatus($state);
-        if ($state->transaction_status === self::STATUS_UNKNOWN && !$this->isUnknownExpired($state))
+        $this->resolveUnknownMark($state);
+        if ($state->transaction_status === self::STATUS_UNKNOWN)
         {
             $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
             return;
@@ -731,21 +732,37 @@ $paymentStatus = $db->loadObject();
     }
 
     /**
-     * TRUE when the mark of a card sale without an answer is older than UNKNOWN_TTL: the order
-     * may be paid again and the merchant gets a note to check the payment in the gateway.
+     * A card sale of the order without an answer (mark 'unknown' without a gateway id): the
+     * gateway is asked for the sale by the order number.
+     * - The sale is found: its gateway id is attached to the order, which then waits for its
+     *   result like any other sale (status 'processing').
+     * - The gateway has no sale of the order and the mark is older than UNKNOWN_TTL: the order
+     *   may be paid again (the payment fields of $order are cleared, the record is replaced by
+     *   the next sale) and the merchant gets a note.
+     * - Otherwise (no usable answer, or a recent mark) the mark stays.
      * A mark without a time (set by an earlier version) gets the time now.
      *
      * @param       object          $order              Order with the loaded payment status
-     *
-     * @return      boolean
      */
-    protected function isUnknownExpired($order)
+    protected function resolveUnknownMark($order)
     {
         if (    $order->transaction_status !== self::STATUS_UNKNOWN
-            ||  !empty($order->paynet_order_id)
-            ||  !$this->hasUnknownSinceColumn())
+            ||  !empty($order->paynet_order_id))
         {
-            return false;
+            return;
+        }
+
+        $found = $this->findLostSale($order);
+
+        if (is_string($found))
+        {
+            $this->adoptLostSale($order, $found);
+            return;
+        }
+
+        if ($found !== false || !$this->hasUnknownSinceColumn())
+        {
+            return;
         }
 
         try
@@ -757,23 +774,151 @@ $paymentStatus = $db->loadObject();
         }
         catch (\Throwable $e)
         {
-            return false;
+            return;
         }
 
         if ($since <= 0)
         {
             $this->stampUnknown($order->order_number);
-            return false;
+            return;
         }
 
         if (time() - $since < self::UNKNOWN_TTL)
         {
+            return;
+        }
+
+        $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the card payment request of this order got no answer, and 30 minutes later the gateway has no payment of this order. The order can be paid again.');
+
+        $order->paynet_order_id    = null;
+        $order->payment_status     = null;
+        $order->transaction_status = null;
+    }
+
+    /**
+     * Asks the gateway for the sale of the order by the order number alone: a card sale whose
+     * answer was lost has no gateway id.
+     *
+     * @param       object          $order              Order
+     *
+     * @return      string|boolean|null                 Gateway id of the sale; FALSE when the gateway has
+     *                                                  no sale of the order; NULL without a usable answer
+     */
+    protected function findLostSale($order)
+    {
+        $config   = (array) $this->activeConfig;
+        $login    = (string) ($config['login'] ?? '');
+        $key      = (string) ($config['signing_key'] ?? '');
+        $clientId = (string) $order->order_number;
+        $mode     = (string) ($config['gateway_mode'] ?? '');
+        $url      = $mode === 'production' ? (string) ($config['production_gateway'] ?? '')
+                  : ($mode === 'sandbox' ? (string) ($config['sandbox_gateway'] ?? '') : '');
+
+        if ($login === '' || $key === '' || $clientId === '' || $url === '')
+        {
+            return null;
+        }
+
+        try
+        {
+            $request = new \PaynetEasy\PaynetEasyApi\Transport\Request(array
+            (
+                'login'             => $login,
+                'client_orderid'    => $clientId,
+                'control'           => sha1($login . $clientId . $key),
+            ));
+            $request->setApiMethod('status')
+                    ->setEndPoint((string) ($config['end_point'] ?? ''))
+                    ->setGatewayUrl(rtrim($url, '/'));
+
+            $client   = new \PaynetEasy\PaynetEasyApi\Transport\GatewayClient();
+            $response = $client->makeRequest($request);
+        }
+        catch (\Throwable $e)
+        {
+            $this->logException(new Exception('The sale of order ' . (int) $order->order_id . ' could not be looked up: ' . get_class($e)));
+            return null;
+        }
+
+        $field = function ($name) use ($response)
+        {
+            return isset($response[$name]) && is_scalar($response[$name]) ? trim((string) $response[$name]) : '';
+        };
+
+        // The accessors of the library know the names of the fields in both forms
+        $answerClientId = trim((string) $response->getPaymentClientId());
+        $answerPaynetId = trim((string) $response->getPaymentPaynetId());
+        $answerError    = trim((string) $response->getErrorMessage());
+
+        // Only an answer about this order is used
+        if ($answerClientId !== $clientId)
+        {
+            return null;
+        }
+
+        if (preg_match('/^[0-9]{1,18}$/', $answerPaynetId))
+        {
+            return $answerPaynetId;
+        }
+
+        if ($field('status') === 'error' && stripos($answerError, 'ORDER_NOT_FOUND') !== false)
+        {
             return false;
         }
 
-        $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the card payment request of this order got no answer from the gateway, and the order can be paid again now. Check the payment in the PaynetEasy merchant interface: if it was approved, the customer may pay twice.');
+        // For example several sales with this order number (AMBIGUOUS_CLIENT_ORDER_ID): the mark stays
+        $this->logException(new Exception('The sale of order ' . (int) $order->order_id . ' was not found by its number: '
+            . preg_replace('/[^A-Za-z0-9_ .:-]/', '', substr($field('status') . ' ' . $answerError, 0, 120))));
 
-        return true;
+        return null;
+    }
+
+    /**
+     * Attaches the gateway id of a found card sale to the order whose mark has no id yet
+     *
+     * @param       object          $order              Order with the loaded payment status
+     * @param       string          $paynetId           Gateway id of the sale
+     */
+    protected function adoptLostSale($order, $paynetId)
+    {
+        try
+        {
+            $db = JFactory::getDbo();
+            $db->setQuery('UPDATE ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
+                . ' SET ' . $db->quoteName('paynet_id') . ' = ' . $db->quote((string) $paynetId)
+                . ', ' . $db->quoteName('transaction_status') . ' = ' . $db->quote('processing')
+                . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number)
+                . ' AND ' . $db->quoteName('transaction_status') . ' = ' . $db->quote(self::STATUS_UNKNOWN)
+                . ' AND (' . $db->quoteName('paynet_id') . ' IS NULL OR ' . $db->quoteName('paynet_id') . " = '')");
+            $db->execute();
+            $attached = (int) $db->getAffectedRows() > 0;
+
+            if (!$attached)
+            {
+                // A gateway notification has changed the record meanwhile: its state is taken
+                $db->setQuery('SELECT ' . $db->quoteName('paynet_id') . ', ' . $db->quoteName('transaction_status')
+                    . ' FROM ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
+                    . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number));
+                $current = $db->loadObject();
+
+                $order->paynet_order_id    = $current->paynet_id ?? null;
+                $order->transaction_status = $current->transaction_status ?? null;
+
+                return;
+            }
+        }
+        catch (\Throwable $e)
+        {
+            $this->logException(new Exception('The found sale of order ' . (int) $order->order_id . ' was not attached: ' . get_class($e)));
+            return;
+        }
+
+        // "unknown" is not a status of the library: the sale is in progress until the status
+        // request gives its result
+        $order->paynet_order_id    = (string) $paynetId;
+        $order->transaction_status = 'processing';
+
+        $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the card payment ' . $paynetId . ' of this order, whose request got no answer, was found in the gateway and attached to the order.');
     }
 
     /**
