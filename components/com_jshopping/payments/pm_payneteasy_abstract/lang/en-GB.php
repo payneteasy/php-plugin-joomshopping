@@ -36,6 +36,7 @@ define('_JSHOP_PAYNETEASY_NEXT_REFRESH',                    'Next time it will r
 define('_JSHOP_PAYNETEASY_SECONDS',                         'sec.');
 define('_JSHOP_PAYNETEASY_PENDING_STATUS_ERROR',            'Default order status must match "order status for pending payments" in payment module settings');
 define('_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED',              'Payment not passed');
+define('_JSHOP_PAYNETEASY_PAYMENT_NOT_STARTED',             'The payment could not be started. Please try again or choose another payment method.');
 define('_JSHOP_PAYNETEASY_PAYMENT_DECLINED',                'Payment declined');
 define('_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN',                 'The payment result is not known yet. Please contact the store before paying again.');
 define('_JSHOP_PAYNETEASY_ORDER_PROCESSED',                 'The order has already been processed.');

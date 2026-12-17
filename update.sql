@@ -22,5 +22,6 @@ CREATE TABLE IF NOT EXISTS `#__jshopping_payment_method_payneteasy`
     `paynet_id`             VARCHAR(30),
     `payment_status`        VARCHAR(15),
     `transaction_status`    VARCHAR(15),
+    `unknown_since`         INT UNSIGNED NULL,
     INDEX(`paynet_id`)
 );
