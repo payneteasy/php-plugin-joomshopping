@@ -38,6 +38,13 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     protected $saleRefused = false;
 
     /**
+     * TRUE if the card sale was sent and got no answer: its result is not known
+     *
+     * @var boolean
+     */
+    protected $saleUnknown = false;
+
+    /**
      * Payment aggregate class
      *
      * @var string
@@ -269,7 +276,8 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         if (!$this->lockOrderResult($order))
         {
             $this->retryNotification = true;
-            return array(0, _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+            // Another request checks the order now: the result may come, the customer is not told it failed
+            return array(0, _JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
         }
 
         if ($result = $this->processedOrderResult($paymentParams, $order))
@@ -303,8 +311,10 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             // a gateway or network error is
             $this->retryNotification = !($e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException);
 
-            // An error is not a decline: leave the order status unchanged.
-            return array(0, _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+            // An error is not a decline: leave the order status unchanged. Only data that did not
+            // pass the checks says that this request is not a payment result; otherwise the
+            // payment may exist
+            return array(0, $e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException ? _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED : _JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
         }
 
         $this->savePaymentStatus($order, true);
@@ -365,6 +375,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             {
                 $order->transaction_status = self::STATUS_UNKNOWN;
                 $this->savePaymentStatus($order);
+                $this->saleUnknown = true;
                 $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
 
                 return;
@@ -414,6 +425,14 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
 
         $this->loadPaymentStatus($order);
 
+        // A card sale of this order got no answer: it may have been made. Nothing is asked
+        // and nothing is offered: the customer is told that the result is not known yet
+        if ($order->transaction_status === self::STATUS_UNKNOWN)
+        {
+            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
+            return;
+        }
+
         // The gateway order id saved before the status request
         $storedPaynetId = $order->paynet_order_id;
 
@@ -427,16 +446,16 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         {
             $this->logException($e);
             $this->savePaymentStatus($order, true);
-            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
 
-            // A failed status check is not a decline: the order is left as it is
+            // A failed status check is not a decline: the order is left as it is, the payment may exist
             return;
         }
 
         // An answer about another transaction does not change the order
         if (!$this->isStatusOfTransaction($response, $order, $storedPaynetId))
         {
-            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
             return;
         }
 
@@ -457,7 +476,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         // Only an approved or declined answer changes the order; any other answer leaves it as it is
         if (!$response->isApproved() && !$response->isDeclined())
         {
-            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
             return;
         }
 

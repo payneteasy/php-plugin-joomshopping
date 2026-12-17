@@ -144,6 +144,13 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     break;
                 }
 
+                // The sale was sent and got no answer: the result is not known (the text is shown
+                // by startSale), the page does not ask the gateway again and again
+                if ($this->saleUnknown)
+                {
+                    break;
+                }
+
                 $this->showPaymentStatusUpdater($order);
                 break;
             }
@@ -227,7 +234,8 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
         if (!$this->lockOrderResult($order))
         {
             $this->retryNotification = true;
-            return array(0, _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+            // Another request checks the order now: the result may come, the customer is not told it failed
+            return array(0, _JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
         }
 
         if ($result = $this->processedOrderResult($paymentParams, $order))
@@ -262,10 +270,11 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
             $this->logException($e);
             $this->savePaymentStatus($order, true);
 
-            // The gateway could not be asked: a notification is answered with an error
+            // The gateway could not be asked: a notification is answered with an error, the
+            // customer is not told that the payment failed
             $this->retryNotification = true;
 
-            return array(0, _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+            return array(0, _JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
         }
 
         // An approval for another amount or currency does not pay the order
