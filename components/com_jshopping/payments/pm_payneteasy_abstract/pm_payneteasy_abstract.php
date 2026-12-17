@@ -838,6 +838,27 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
 
         if (preg_match('/^[0-9]{1,18}$/', $answerPaynetId))
         {
+            // The same order number may belong to another shop on the endpoint or to an old
+            // database: only a sale of the amount and currency of this order is taken
+            $amount        = $field('amount');
+            $currency      = strtoupper($field('currency'));
+            $orderCurrency = strtoupper(trim((string) $order->currency_code_iso));
+
+            // An answer without the amount or the currency cannot show that the sale is this one
+            if (!is_numeric($amount) || $currency === '' || $orderCurrency === '')
+            {
+                $this->logException(new Exception('The sale found by the number of order ' . (int) $order->order_id . ' has no amount or currency in the answer'));
+                return null;
+            }
+
+            if (    (int) round((float) $amount * 100) !== (int) round((float) $order->order_total * 100)
+                ||  $currency !== $orderCurrency)
+            {
+                $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the payment ' . $answerPaynetId . ' with the number of this order was found in the gateway, but its amount or currency differs from the order. It was not attached: check the payments in the PaynetEasy merchant interface.');
+                $this->logException(new Exception('The sale found by the number of order ' . (int) $order->order_id . ' has another amount or currency'));
+                return null;
+            }
+
             return $answerPaynetId;
         }
 
