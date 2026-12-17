@@ -71,7 +71,7 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     break;
                 }
 
-                if ($order->transaction_status === self::STATUS_UNKNOWN)
+                if ($order->transaction_status === self::STATUS_UNKNOWN && !$this->isUnknownExpired($order))
                 {
                     $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
                     break;
@@ -96,7 +96,7 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     break;
                 }
 
-                if ($order->transaction_status === self::STATUS_UNKNOWN)
+                if ($order->transaction_status === self::STATUS_UNKNOWN && !$this->isUnknownExpired($order))
                 {
                     $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
                     break;
@@ -124,8 +124,20 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                 try
                 {
                     $this->loadPaymentStatus($order);
-                    if ($locked && !in_array($order->transaction_status, array('approved', 'processing', self::STATUS_UNKNOWN), true))
+                    // A sale without an answer stops a new one until its mark expires
+                    if (    $locked
+                        &&  !in_array($order->transaction_status, array('approved', 'processing'), true)
+                        &&  ($order->transaction_status !== self::STATUS_UNKNOWN || $this->isUnknownExpired($order)))
                     {
+                        // The new sale starts like the first one: the state of the lost sale is not
+                        // a status of the library
+                        if ($order->transaction_status === self::STATUS_UNKNOWN)
+                        {
+                            $order->paynet_order_id    = null;
+                            $order->payment_status     = null;
+                            $order->transaction_status = null;
+                        }
+
                         $this->startSale($paymentConfig, $order, $card);
                     }
                 }
@@ -237,6 +249,11 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
             // Another request checks the order now: the result may come, the customer is not told it failed
             return array(0, _JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
         }
+
+        // Also for an order that is paid or cancelled already
+        $probe = clone $order;
+        $this->loadPaymentStatus($probe);
+        $this->noteForeignApproval($probe);
 
         if ($result = $this->processedOrderResult($paymentParams, $order))
         {

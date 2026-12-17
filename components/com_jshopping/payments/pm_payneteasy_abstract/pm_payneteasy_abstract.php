@@ -22,6 +22,11 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     const STATUS_UNKNOWN = 'unknown';
 
     /**
+     * Seconds after which a card sale without an answer no longer stops a new payment of the order
+     */
+    const UNKNOWN_TTL = 1800;
+
+    /**
      * TRUE when the gateway could not be asked about the payment while a gateway
      * notification was processed: the notification is answered with an error,
      * so the gateway may send it again.
@@ -177,9 +182,9 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         // A sale whose result is not known may have been paid: no new payment form
         $state = clone $order;
         $this->loadPaymentStatus($state);
-        if ($state->transaction_status === self::STATUS_UNKNOWN)
+        if ($state->transaction_status === self::STATUS_UNKNOWN && !$this->isUnknownExpired($state))
         {
-            $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
             return;
         }
 
@@ -194,7 +199,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         $redirectUrl = (string) $response->getRedirectUrl();
         if ($redirectUrl === '')
         {
-            $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED'));
+            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_STARTED);
             return;
         }
 
@@ -279,6 +284,11 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             // Another request checks the order now: the result may come, the customer is not told it failed
             return array(0, _JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
         }
+
+        // Also for an order that is paid or cancelled already
+        $probe = clone $order;
+        $this->loadPaymentStatus($probe);
+        $this->noteForeignApproval($probe);
 
         if ($result = $this->processedOrderResult($paymentParams, $order))
         {
@@ -373,8 +383,13 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             if (    $requestMade
                 &&  get_class($e) !== \PaynetEasy\PaynetEasyApi\Exception\PaynetException::class)
             {
+                // The time is written before and after the status: a mark of this sale never
+                // keeps the time of an earlier attempt
+                $clientId = $order->order_number;
+                $this->stampUnknown($clientId);
                 $order->transaction_status = self::STATUS_UNKNOWN;
                 $this->savePaymentStatus($order);
+                $this->stampUnknown($clientId);
                 $this->saleUnknown = true;
                 $this->showError(_JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
 
@@ -385,7 +400,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             if ($e instanceof \PaynetEasy\PaynetEasyApi\Exception\RequestException)
             {
                 $this->saleRefused = true;
-                $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+                $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_STARTED);
 
                 return;
             }
@@ -401,7 +416,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             }
 
             $this->savePaymentStatus($order);
-            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
+            $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_STARTED);
             $this->cancelOrder($order);
 
             return;
@@ -632,6 +647,177 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     protected function logAmountMismatch(jshopOrder $order)
     {
         $this->logException(new Exception('Approved amount or currency differs from the order ' . (int) $order->order_id));
+    }
+
+    /**
+     * The column with the time of the mark of a sale without an answer: it is added once to
+     * the table of an installed plugin (an update of the plugin does not change the table)
+     *
+     * @return      boolean                         FALSE when the table has no such column
+     */
+    protected function hasUnknownSinceColumn()
+    {
+        static $exists = null;
+
+        if ($exists === null)
+        {
+            try
+            {
+                $db    = JFactory::getDbo();
+                $table = $db->quoteName('#__jshopping_payment_method_payneteasy');
+                $db->setQuery('SHOW COLUMNS FROM ' . $table . ' LIKE ' . $db->quote('unknown_since'));
+                if (!$db->loadResult())
+                {
+                    $db->setQuery('ALTER TABLE ' . $table . ' ADD COLUMN ' . $db->quoteName('unknown_since') . ' INT UNSIGNED NULL');
+                    $db->execute();
+                }
+                $exists = true;
+            }
+            catch (\Throwable $e)
+            {
+                // Without the column a mark does not expire, as in the versions before
+                $this->logException(new Exception('The column unknown_since could not be added: ' . get_class($e)));
+                $exists = false;
+            }
+        }
+
+        return $exists;
+    }
+
+    /**
+     * Writes the time of the mark of a sale without an answer
+     *
+     * @param       string          $clientId           Order number (the key of the payment record)
+     */
+    protected function stampUnknown($clientId)
+    {
+        if (!$this->hasUnknownSinceColumn())
+        {
+            return;
+        }
+
+        try
+        {
+            $db = JFactory::getDbo();
+            $db->setQuery('UPDATE ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
+                . ' SET ' . $db->quoteName('unknown_since') . ' = ' . time()
+                . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $clientId));
+            $db->execute();
+        }
+        catch (\Throwable $e)
+        {
+            $this->logException(new Exception('The time of the unknown result was not saved: ' . get_class($e)));
+        }
+    }
+
+    /**
+     * TRUE when the mark of a card sale without an answer is older than UNKNOWN_TTL: the order
+     * may be paid again and the merchant gets a note to check the payment in the gateway.
+     * A mark without a time (set by an earlier version) gets the time now.
+     *
+     * @param       object          $order              Order with the loaded payment status
+     *
+     * @return      boolean
+     */
+    protected function isUnknownExpired($order)
+    {
+        if (    $order->transaction_status !== self::STATUS_UNKNOWN
+            ||  !empty($order->paynet_order_id)
+            ||  !$this->hasUnknownSinceColumn())
+        {
+            return false;
+        }
+
+        try
+        {
+            $db = JFactory::getDbo();
+            $db->setQuery('SELECT ' . $db->quoteName('unknown_since') . ' FROM ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
+                . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number));
+            $since = (int) $db->loadResult();
+        }
+        catch (\Throwable $e)
+        {
+            return false;
+        }
+
+        if ($since <= 0)
+        {
+            $this->stampUnknown($order->order_number);
+            return false;
+        }
+
+        if (time() - $since < self::UNKNOWN_TTL)
+        {
+            return false;
+        }
+
+        $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the card payment request of this order got no answer from the gateway, and the order can be paid again now. Check the payment in the PaynetEasy merchant interface: if it was approved, the customer may pay twice.');
+
+        return true;
+    }
+
+    /**
+     * A signed gateway notification about an approved payment of the order that is not its
+     * current payment (for example a sale without an answer, after the order was paid again):
+     * the merchant gets a note, the order is not changed by it
+     *
+     * @param       object          $order              Order with the loaded payment status
+     */
+    protected function noteForeignApproval($order)
+    {
+        $field = function ($name)
+        {
+            return isset($_REQUEST[$name]) && is_scalar($_REQUEST[$name]) ? trim((string) $_REQUEST[$name]) : '';
+        };
+
+        $paynetId = $field('orderid');
+        $key      = isset($this->activeConfig['signing_key']) ? (string) $this->activeConfig['signing_key'] : '';
+
+        if (    $field('status') !== 'approved'
+            ||  empty($order->paynet_order_id)
+            ||  !preg_match('/^[0-9]{1,18}$/', $paynetId)
+            ||  $paynetId === (string) $order->paynet_order_id
+            ||  $field('client_orderid') !== (string) $order->order_number
+            ||  $key === ''
+            ||  !hash_equals(sha1('approved' . $paynetId . $field('client_orderid') . $key), strtolower($field('control'))))
+        {
+            return;
+        }
+
+        $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the gateway approved the payment ' . $paynetId . ' of this order, which is not its current payment. The customer may have paid twice: check the payments in the PaynetEasy merchant interface and refund the extra one.');
+    }
+
+    /**
+     * A note in the order history for the merchant (the customer is not notified), once per text
+     *
+     * @param       integer         $orderId            Order id
+     * @param       string          $text               Note
+     */
+    protected function addOrderNote($orderId, $text)
+    {
+        try
+        {
+            $db      = JFactory::getDbo();
+            $history = $db->quoteName('#__jshopping_order_history');
+            $db->setQuery('SELECT COUNT(*) FROM ' . $history . ' WHERE order_id = ' . (int) $orderId . ' AND comments = ' . $db->quote($text));
+            if ((int) $db->loadResult() > 0)
+            {
+                return;
+            }
+
+            $db->setQuery('SELECT order_status FROM #__jshopping_orders WHERE order_id = ' . (int) $orderId);
+            $note = new stdClass();
+            $note->order_id          = (int) $orderId;
+            $note->order_status_id   = (int) $db->loadResult();
+            $note->status_date_added = JFactory::getDate()->toSql();
+            $note->customer_notify   = 0;
+            $note->comments          = $text;
+            $db->insertObject('#__jshopping_order_history', $note);
+        }
+        catch (\Throwable $e)
+        {
+            $this->logException(new Exception('The note of order ' . (int) $orderId . ' was not saved: ' . get_class($e)));
+        }
     }
 
     /**
