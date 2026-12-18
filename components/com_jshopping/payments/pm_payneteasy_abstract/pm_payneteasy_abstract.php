@@ -690,7 +690,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
      *
      * @param       string          $clientId           Order number (the key of the payment record)
      */
-    protected function stampUnknown($clientId)
+    protected function stampUnknown($clientId, $time = null)
     {
         if (!$this->hasUnknownSinceColumn())
         {
@@ -701,7 +701,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         {
             $db = JFactory::getDbo();
             $db->setQuery('UPDATE ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
-                . ' SET ' . $db->quoteName('unknown_since') . ' = ' . time()
+                . ' SET ' . $db->quoteName('unknown_since') . ' = ' . (int) ($time ?? time())
                 . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $clientId));
             $db->execute();
         }
@@ -732,8 +732,9 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             return;
         }
 
-        // The time of the mark (a mark of an earlier version gets the time now)
+        // The time of the mark
         $since = 0;
+        $legacy = false;
         if ($this->hasUnknownSinceColumn())
         {
             try
@@ -748,17 +749,23 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
                 return;
             }
 
-            // A mark of an earlier version gets the time now: it starts the 30 minutes, but it is not
-            // the time of the lost request, so no sale is attached to such a mark
+            // A mark of an earlier version has no time. At its first lookup it gets the time of that
+            // lookup, stored minus 10^9 seconds so that it stays known as an old mark: the time of its
+            // lost request is not known, so no sale is attached to it, and the 30 minutes run from
+            // the first lookup. A real time is always above 10^9 (2001).
+            $legacy = $since < 1000000000;
             if ($since <= 0)
             {
-                $this->stampUnknown($order->order_number);
                 $since = time();
-                $legacy = true;
+                $this->stampUnknown($order->order_number, $since - 1000000000);
+            }
+            elseif ($legacy)
+            {
+                $since += 1000000000;
             }
         }
 
-        $found = $this->findLostSale($order, empty($legacy) ? $since : 0);
+        $found = $this->findLostSale($order, $legacy ? 0 : $since);
 
         if (is_string($found))
         {
