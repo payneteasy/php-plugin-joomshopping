@@ -274,6 +274,9 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
             return array(3, _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED);
         }
 
+        // The id of the payment asked about: saving the status below clears it from the order
+        $askedPaynetId = (string) $order->paynet_order_id;
+
         try
         {
             $response = $this
@@ -310,6 +313,12 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
         }
         elseif ($response->isProcessing())
         {
+            // The gateway notifies only final results: while the status of the notified payment is not
+            // final yet, the notification is answered with an error, so the gateway repeats it (a
+            // notification about an earlier attempt is handled already)
+            $notified = isset($_REQUEST['orderid']) && is_scalar($_REQUEST['orderid']) ? trim((string) $_REQUEST['orderid']) : '';
+            $this->retryNotification = $notified !== '' && $notified === $askedPaynetId;
+
             return array(2, '');
         }
 
