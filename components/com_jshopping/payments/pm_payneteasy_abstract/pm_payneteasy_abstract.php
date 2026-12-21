@@ -318,14 +318,17 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             $this->logException($e);
             $this->savePaymentStatus($order, true);
 
-            // Notification data that did not pass the validation is not repeated;
-            // a gateway or network error is
-            $this->retryNotification = !($e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException);
+            // Notification data that did not pass the validation is not repeated; a gateway or network
+            // error is, and so is a status the gateway does not confirm yet (the status request failed,
+            // or the gateway does not report the payment as approved yet)
+            $temporary = self::isTemporaryFailure($e);
+            $this->retryNotification = $temporary || !($e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException);
 
             // An error is not a decline: leave the order status unchanged. Only data that did not
             // pass the checks says that this request is not a payment result; otherwise the
             // payment may exist
-            return array(0, $e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException ? _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED : _JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
+            return array(0, $e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException && !$temporary
+                ? _JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED : _JSHOP_PAYNETEASY_PAYMENT_UNKNOWN);
         }
 
         $this->savePaymentStatus($order, true);
@@ -1228,6 +1231,26 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
 
         echo 'OK';
         exit;
+    }
+
+    /**
+     * True when the gateway did not confirm the payment status yet: the status request failed, or the
+     * gateway does not report the payment as approved yet. An error answer to the status request
+     * lists all fields, the status among them: it is temporary too. The result may still come.
+     *
+     * @param       Exception       $e
+     *
+     * @return      boolean
+     */
+    protected static function isTemporaryFailure(Exception $e)
+    {
+        if (!($e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException))
+        {
+            return false;
+        }
+
+        return $e->getPrevious() !== null
+            || (bool) preg_match('/not confirmed by the gateway: (.*, )?status(,|$)/', $e->getMessage());
     }
 
     /**
