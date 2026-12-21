@@ -175,6 +175,25 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     {
         $this->useConfig($paymentConfig);
 
+        // One payment form of the order at a time: the lock is held to the end of the request, so a
+        // parallel step 6 or a gateway notification waits until the new form is saved
+        if (!$this->lockOrderResult($order))
+        {
+            $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+            return;
+        }
+
+        // An order paid meanwhile (for example by the gateway notification while the customer waits on the
+        // page that asks for the result): the customer goes to the result of the order
+        if (    $order->order_status != $paymentConfig['transaction_pending_status']
+            &&  (int) $order->order_status === (int) ($paymentConfig['transaction_end_status'] ?? 0))
+        {
+            $this->finishOrder($order);
+            return;
+        }
+
+        // Only an order that waits for payment (read again under the lock: it may have been paid or
+        // cancelled while this request waited)
         if ($order->order_status != $paymentConfig['transaction_pending_status'])
         {
             $this->showError(\JText::_('JSHOP_PAYNETEASY_PENDING_STATUS_ERROR'));
@@ -189,6 +208,23 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         {
             $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
             return;
+        }
+
+        // An earlier payment form of the order may still be open or paid: its status is asked first
+        if ($this->continueEarlierForm($state, $order))
+        {
+            return;
+        }
+
+        // Saving the sale clears the payment fields of the order object (its number too), and a new sale
+        // record may lose the list of the ids made for the order: both are taken before
+        $issuedBefore = (array) $this->issuedIds($order);
+        $orderBefore  = clone $order;
+
+        // The form of the order made by an earlier version, before the list was kept
+        if (!empty($state->paynet_order_id))
+        {
+            $issuedBefore[] = (string) $state->paynet_order_id;
         }
 
         $response = $this->startSale($paymentConfig, $order);
@@ -206,7 +242,290 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             return;
         }
 
+        // The address of the form is kept with its payment and the amount of the order: a repeated
+        // step 6 opens it again
+        $this->saveFormUrl($orderBefore, $response->getPaymentPaynetId(), $redirectUrl, $issuedBefore);
+
         $this->redirect($redirectUrl);
+    }
+
+    /**
+     * The order has an earlier payment form whose result is not known here: the gateway is asked
+     * for it before a new form is made.
+     * - Still processing: the customer goes on with the same form (or waits for its result when
+     *   its address is not kept).
+     * - Approved as a sale of the amount of the order: the order is finished with it.
+     * - Declined: a new form may be made.
+     * - Anything else (no usable answer, another amount, a return of the money): no new form,
+     *   the customer is told that the result is not known.
+     *
+     * @param       object          $state              Order with the loaded payment status
+     * @param       object          $order              Joomla order
+     *
+     * @return      boolean                             FALSE when a new form may be made
+     */
+    protected function continueEarlierForm($state, $order)
+    {
+        $paynetId = (string) $state->paynet_order_id;
+
+        // A sale without an answer (also one that came while this request waited for the lock)
+        if ($state->transaction_status === self::STATUS_UNKNOWN)
+        {
+            $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+            return true;
+        }
+
+        if ($paynetId === '' || in_array($state->transaction_status, array('declined', 'error', 'filtered'), true))
+        {
+            return false;
+        }
+
+        $response = $this->attemptStatus($state, $paynetId);
+        $field    = function ($name) use ($response)
+        {
+            return isset($response[$name]) && is_scalar($response[$name]) ? trim((string) $response[$name]) : '';
+        };
+        $status   = $response ? $field('status') : '';
+
+        // Only a refusal of the sale itself lets a new form be made (not a refused return of its money, not an
+        // answer without the operation)
+        if (in_array($status, array('declined', 'error', 'filtered'), true) && strtolower($field('transaction-type')) === 'sale')
+        {
+            return false;
+        }
+
+        if ($status === 'approved')
+        {
+            if (strtolower($field('transaction-type')) !== 'sale' || !$this->isAmountOfOrder($response, $state))
+            {
+                $this->logAmountMismatch($state);
+                $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+                return true;
+            }
+
+            // The return of the customer finishes the order with the approved payment
+            $state->transaction_status = 'approved';
+            $this->savePaymentStatus($state, true);
+            $this->finishOrder($order);
+            return true;
+        }
+
+        if ($status === 'processing' && strtolower($field('transaction-type')) === 'sale')
+        {
+            $formUrl = $this->loadFormUrl($order, $paynetId);
+            if ($formUrl !== '')
+            {
+                $this->redirect($formUrl);
+                return true;
+            }
+
+            // A sale whose form the customer never got (its id was found by the order number after a lost
+            // answer) can not be paid by him: a new form may be made
+            if ($this->isLostSaleForm($order, $paynetId))
+            {
+                return false;
+            }
+
+            $this->showPaymentStatusUpdater($order);
+            return true;
+        }
+
+        $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+        return true;
+    }
+
+    /**
+     * Asks the gateway for the status of one payment of the order
+     *
+     * @param       object          $order              Order
+     * @param       string          $paynetId           Gateway id of the payment
+     *
+     * @return      \PaynetEasy\PaynetEasyApi\Transport\Response|null     NULL without an answer about this payment of the order
+     */
+    protected function attemptStatus($order, $paynetId)
+    {
+        $config   = (array) $this->activeConfig;
+        $login    = (string) ($config['login'] ?? '');
+        $key      = (string) ($config['signing_key'] ?? '');
+        $clientId = (string) $order->order_number;
+        $mode     = (string) ($config['gateway_mode'] ?? '');
+        $url      = $mode === 'production' ? (string) ($config['production_gateway'] ?? '')
+                  : ($mode === 'sandbox' ? (string) ($config['sandbox_gateway'] ?? '') : '');
+
+        if ($login === '' || $key === '' || $clientId === '' || $url === '' || !preg_match('/^[0-9]{1,18}$/', (string) $paynetId))
+        {
+            return null;
+        }
+
+        try
+        {
+            $request = new \PaynetEasy\PaynetEasyApi\Transport\Request(array
+            (
+                'login'             => $login,
+                'client_orderid'    => $clientId,
+                'orderid'           => (string) $paynetId,
+                'control'           => sha1($login . $clientId . $paynetId . $key),
+            ));
+            $request->setApiMethod('status')
+                    ->setEndPoint((string) ($config['end_point'] ?? ''))
+                    ->setGatewayUrl(rtrim($url, '/'));
+
+            $client   = new \PaynetEasy\PaynetEasyApi\Transport\GatewayClient();
+            $response = $client->makeRequest($request);
+        }
+        catch (\Throwable $e)
+        {
+            $this->logException(new Exception('The status of a payment of order ' . (int) $order->order_id . ' could not be asked: ' . get_class($e)));
+            return null;
+        }
+
+        // Only a status answer (not an error of the request), about this payment of this order
+        if (    !isset($response['type']) || !is_scalar($response['type']) || trim((string) $response['type']) !== 'status-response'
+            ||  trim((string) $response->getPaymentClientId()) !== $clientId
+            ||  trim((string) $response->getPaymentPaynetId()) !== (string) $paynetId)
+        {
+            return null;
+        }
+
+        return $response;
+    }
+
+    /**
+     * Keeps the address of the payment form of a sale with its gateway id and the amount of the order,
+     * and adds the id to the payments made for the order
+     *
+     * @param       object          $order              Joomla order
+     * @param       string          $paynetId           Gateway id of the sale
+     * @param       string          $url                Address of the payment form
+     * @param       array           $issued             Ids made for the order before this sale
+     */
+    protected function saveFormUrl($order, $paynetId, $url, array $issued)
+    {
+        if (!preg_match('/^[0-9]{1,18}$/', (string) $paynetId) || !$this->ensureColumn('form_url', 'VARCHAR(1100) NULL') || !$this->ensureColumn('issued_ids', 'VARCHAR(400) NULL'))
+        {
+            return;
+        }
+
+        try
+        {
+            $db    = JFactory::getDbo();
+            $table = $db->quoteName('#__jshopping_payment_method_payneteasy');
+            $where = ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number);
+
+            $ids   = array_merge($issued, (array) $this->issuedIds($order), array((string) $paynetId));
+            // The newest ids of the order (an order is paid in a few attempts)
+            $ids   = array_slice(array_values(array_unique($ids)), -20);
+
+            $form  = stripos((string) $url, 'https://') === 0
+                ? $paynetId . ' ' . (int) round((float) $order->order_total * 100) . ' ' . strtoupper(trim((string) $order->currency_code_iso)) . ' ' . $url
+                : null;
+
+            $db->setQuery('UPDATE ' . $table . ' SET ' . $db->quoteName('form_url') . ' = ' . ($form === null ? 'NULL' : $db->quote($form))
+                . ', ' . $db->quoteName('issued_ids') . ' = ' . $db->quote(implode(' ', $ids)) . $where);
+            $db->execute();
+        }
+        catch (\Throwable $e)
+        {
+            $this->logException(new Exception('The payment form of order ' . (int) $order->order_id . ' was not saved: ' . get_class($e)));
+        }
+    }
+
+    /**
+     * The kept address of the payment form of a sale, or '' when it is not kept for this sale and
+     * the present amount and currency of the order
+     *
+     * @param       object          $order              Joomla order
+     * @param       string          $paynetId           Gateway id of the sale
+     *
+     * @return      string
+     */
+    protected function loadFormUrl($order, $paynetId)
+    {
+        if (!$this->ensureColumn('form_url', 'VARCHAR(1100) NULL'))
+        {
+            return '';
+        }
+
+        try
+        {
+            $db = JFactory::getDbo();
+            $db->setQuery('SELECT ' . $db->quoteName('form_url') . ' FROM ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
+                . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number));
+            $kept = (string) $db->loadResult();
+        }
+        catch (\Throwable $e)
+        {
+            return '';
+        }
+
+        $parts = explode(' ', $kept, 4);
+
+        return  count($parts) === 4
+            &&  $parts[0] === (string) $paynetId
+            &&  $parts[1] === (string) (int) round((float) $order->order_total * 100)
+            &&  $parts[2] === strtoupper(trim((string) $order->currency_code_iso))
+            &&  stripos($parts[3], 'https://') === 0 ? $parts[3] : '';
+    }
+
+    /**
+     * TRUE when the sale with this id was found by the order number after its answer was lost: its
+     * payment form never reached the customer
+     *
+     * @param       object          $order              Joomla order
+     * @param       string          $paynetId           Gateway id of the sale
+     *
+     * @return      boolean
+     */
+    protected function isLostSaleForm($order, $paynetId)
+    {
+        if (!$this->ensureColumn('form_url', 'VARCHAR(1100) NULL'))
+        {
+            return false;
+        }
+
+        try
+        {
+            $db = JFactory::getDbo();
+            $db->setQuery('SELECT ' . $db->quoteName('form_url') . ' FROM ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
+                . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number));
+
+            return (string) $db->loadResult() === $paynetId . ' lost';
+        }
+        catch (\Throwable $e)
+        {
+            return false;
+        }
+    }
+
+    /**
+     * The gateway ids of the payment forms made for the order by this shop
+     *
+     * @param       object          $order              Joomla order
+     *
+     * @return      array|null                          NULL when the list can not be read now
+     */
+    protected function issuedIds($order)
+    {
+        // Without the column (the table can not be changed) no list is kept: an empty one; when the table
+        // can not be read now, no list
+        $hasColumn = $this->ensureColumn('issued_ids', 'VARCHAR(400) NULL');
+        if ($hasColumn !== true)
+        {
+            return $hasColumn === null ? null : array();
+        }
+
+        try
+        {
+            $db = JFactory::getDbo();
+            $db->setQuery('SELECT ' . $db->quoteName('issued_ids') . ' FROM ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
+                . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number));
+
+            return array_values(array_filter(explode(' ', (string) $db->loadResult()), function ($id) { return $id !== ''; }));
+        }
+        catch (\Throwable $e)
+        {
+            return null;
+        }
     }
 
     /**
@@ -288,13 +607,13 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
         }
 
-        // Also for an order that is paid or cancelled already
         $probe = clone $order;
         $this->loadPaymentStatus($probe);
-        $this->noteForeignApproval($probe);
 
         if ($result = $this->processedOrderResult($paymentParams, $order))
         {
+            // An order that is paid or cancelled already: an approval of another payment is noted
+            $this->noteForeignApproval($probe);
             return $result;
         }
 
@@ -305,7 +624,14 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         // library rejects it as already finished, which used to cancel a paid order.
         if ($order->transaction_status === 'approved')
         {
+            $this->noteForeignApproval($probe);
             return array(1, '');
+        }
+
+        // An earlier payment form of the waiting order was paid: the order is paid with it
+        if ($result = $this->payWithEarlierForm($order))
+        {
+            return $result;
         }
 
         $this->adoptPaynetId($order);
@@ -681,31 +1007,69 @@ $paymentStatus = $db->loadObject();
      */
     protected function hasUnknownSinceColumn()
     {
-        static $exists = null;
+        // Without the column a mark does not expire, as in the versions before
+        return $this->ensureColumn('unknown_since', 'INT UNSIGNED NULL') === true;
+    }
 
-        if ($exists === null)
+    /**
+     * A column of the payment record that later versions use: it is added once to the table of
+     * an installed plugin (an update of the plugin does not change the table)
+     *
+     * @param       string          $name               Column name
+     * @param       string          $definition         Column type
+     *
+     * @return      boolean|null                        FALSE when the table has no such column, NULL when the
+     *                                                  table can not be read now (asked again next time)
+     */
+    protected function ensureColumn($name, $definition)
+    {
+        static $exists = array();
+
+        if (!isset($exists[$name]))
         {
+            $db    = JFactory::getDbo();
+            $table = $db->quoteName('#__jshopping_payment_method_payneteasy');
+
             try
             {
-                $db    = JFactory::getDbo();
-                $table = $db->quoteName('#__jshopping_payment_method_payneteasy');
-                $db->setQuery('SHOW COLUMNS FROM ' . $table . ' LIKE ' . $db->quote('unknown_since'));
-                if (!$db->loadResult())
-                {
-                    $db->setQuery('ALTER TABLE ' . $table . ' ADD COLUMN ' . $db->quoteName('unknown_since') . ' INT UNSIGNED NULL');
-                    $db->execute();
-                }
-                $exists = true;
+                $db->setQuery('SHOW COLUMNS FROM ' . $table . ' LIKE ' . $db->quote($name));
+                $found = $db->loadResult();
             }
             catch (\Throwable $e)
             {
-                // Without the column a mark does not expire, as in the versions before
-                $this->logException(new Exception('The column unknown_since could not be added: ' . get_class($e)));
-                $exists = false;
+                return null;
+            }
+
+            try
+            {
+                if (!$found)
+                {
+                    $db->setQuery('ALTER TABLE ' . $table . ' ADD COLUMN ' . $db->quoteName($name) . ' ' . $definition);
+                    $db->execute();
+                }
+                $exists[$name] = true;
+            }
+            catch (\Throwable $e)
+            {
+                // Another request may have added it at the same time
+                try
+                {
+                    $db->setQuery('SHOW COLUMNS FROM ' . $table . ' LIKE ' . $db->quote($name));
+                    $exists[$name] = (bool) $db->loadResult();
+                }
+                catch (\Throwable $again)
+                {
+                    return null;
+                }
+
+                if (!$exists[$name])
+                {
+                    $this->logException(new Exception('The column ' . $name . ' could not be added: ' . get_class($e)));
+                }
             }
         }
 
-        return $exists;
+        return $exists[$name];
     }
 
     /**
@@ -960,6 +1324,23 @@ $paymentStatus = $db->loadObject();
             return;
         }
 
+        // Its payment form (if it is a form) never reached the customer: a repeated step 6 may make a new one
+        if ($this->ensureColumn('form_url', 'VARCHAR(1100) NULL'))
+        {
+            try
+            {
+                $db = JFactory::getDbo();
+                $db->setQuery('UPDATE ' . $db->quoteName('#__jshopping_payment_method_payneteasy')
+                    . ' SET ' . $db->quoteName('form_url') . ' = ' . $db->quote($paynetId . ' lost')
+                    . ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number));
+                $db->execute();
+            }
+            catch (\Throwable $e)
+            {
+                // Then the customer waits for the result of the sale instead
+            }
+        }
+
         // "unknown" is not a status of the library: the sale is in progress until the status
         // request gives its result
         $order->paynet_order_id    = (string) $paynetId;
@@ -997,6 +1378,84 @@ $paymentStatus = $db->loadObject();
         }
 
         $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the gateway approved the payment ' . $paynetId . ' of this order, which is not its current payment. The customer may have paid twice: check the payments in the PaynetEasy merchant interface and refund the extra one.');
+    }
+
+    /**
+     * A signed gateway notification (or customer return) about an approved payment of the waiting
+     * order that is not its current payment, for example an earlier payment form that the customer
+     * paid after a newer form was made. The gateway is asked for that payment: an approved sale of
+     * the amount of the order pays the order and becomes its payment; the merchant gets a note.
+     *
+     * @param       OrderTable      $order              Joomla order with the loaded payment status
+     *
+     * @return      array|null                          Result for JoomShopping, NULL when this does not apply
+     */
+    protected function payWithEarlierForm(OrderTable $order)
+    {
+        $field = function ($name)
+        {
+            return isset($_REQUEST[$name]) && is_scalar($_REQUEST[$name]) ? trim((string) $_REQUEST[$name]) : '';
+        };
+
+        $paynetId = $field('orderid');
+        $key      = isset($this->activeConfig['signing_key']) ? (string) $this->activeConfig['signing_key'] : '';
+        $current  = (string) $order->paynet_order_id;
+
+        if (    $field('status') !== 'approved'
+            ||  $current === ''
+            ||  !preg_match('/^[0-9]{1,18}$/', $paynetId)
+            ||  $paynetId === $current
+            ||  $field('client_orderid') !== (string) $order->order_number
+            ||  $key === ''
+            ||  !hash_equals(sha1('approved' . $paynetId . $field('client_orderid') . $key), strtolower($field('control'))))
+        {
+            return null;
+        }
+
+        // Only a payment form that this shop made for this order: the order number alone may belong to
+        // another shop on the endpoint or to an old database
+        $issued = $this->issuedIds($order);
+
+        // The list can not be read now: the notification is repeated (the payment may be this order's)
+        if ($issued === null)
+        {
+            $this->retryNotification = true;
+            return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+        }
+
+        if (!in_array($paynetId, $issued, true))
+        {
+            $this->noteForeignApproval($order);
+            return null;
+        }
+
+        $response = $this->attemptStatus($order, $paynetId);
+        $status   = $response && isset($response['status']) && is_scalar($response['status']) ? trim((string) $response['status']) : '';
+        $type     = $response && isset($response['transaction-type']) && is_scalar($response['transaction-type']) ? strtolower(trim((string) $response['transaction-type'])) : '';
+
+        // The gateway does not confirm the approval (yet): the notification is repeated, the order is left as
+        // it is and the merchant is told once
+        if ($status !== 'approved')
+        {
+            $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the gateway reported the payment ' . $paynetId . ' of an earlier payment form of this order as approved, but does not confirm it yet. Check it in the PaynetEasy merchant interface.');
+            $this->retryNotification = true;
+            return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+        }
+
+        // Not a payment of the order: the merchant is told, the current payment decides
+        if ($type !== 'sale' || !$this->isAmountOfOrder($response, $order))
+        {
+            $this->noteForeignApproval($order);
+            return null;
+        }
+
+        $order->paynet_order_id    = $paynetId;
+        $order->transaction_status = 'approved';
+        $this->savePaymentStatus($order, true);
+
+        $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the order is paid with the payment ' . $paynetId . ' of an earlier payment form of this order. The newer payment ' . $current . ' of this order is not confirmed: check it in the PaynetEasy merchant interface, and if it is paid too, refund one of them.');
+
+        return array(1, '');
     }
 
     /**
