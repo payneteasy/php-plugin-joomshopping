@@ -227,15 +227,18 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
 
         $response = $this->startSale($paymentConfig, $order);
 
-        // No answer from the gateway: startSale() has shown the message already
+        // No answer from the gateway: startSale() has shown the message already. The sale it saved
+        // without an answer may have cleared the list of the ids made for the order: it is kept
         if (!$response)
         {
+            $this->saveFormUrl($orderBefore, '', '', $issuedBefore);
             return;
         }
 
         $redirectUrl = (string) $response->getRedirectUrl();
         if ($redirectUrl === '')
         {
+            $this->saveFormUrl($orderBefore, $response->getPaymentPaynetId(), '', $issuedBefore);
             $this->showError(_JSHOP_PAYNETEASY_PAYMENT_NOT_STARTED);
             return;
         }
@@ -390,16 +393,18 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
 
     /**
      * Keeps the address of the payment form of a sale with its gateway id and the amount of the order,
-     * and adds the id to the payments made for the order
+     * and adds the id to the payments made for the order. Without an id (no answer) only the ids made
+     * before are kept, without a form.
      *
      * @param       object          $order              Joomla order
-     * @param       string          $paynetId           Gateway id of the sale
-     * @param       string          $url                Address of the payment form
+     * @param       string          $paynetId           Gateway id of the sale, '' when not known
+     * @param       string          $url                Address of the payment form, '' when there is none
      * @param       array           $issued             Ids made for the order before this sale
      */
     protected function saveFormUrl($order, $paynetId, $url, array $issued)
     {
-        if (!preg_match('/^[0-9]{1,18}$/', (string) $paynetId) || !$this->ensureColumn('form_url', 'VARCHAR(1100) NULL') || !$this->ensureColumn('issued_ids', 'VARCHAR(400) NULL'))
+        $paynetId = preg_match('/^[0-9]{1,18}$/', (string) $paynetId) ? (string) $paynetId : '';
+        if (($paynetId === '' && !$issued) || !$this->ensureColumn('form_url', 'VARCHAR(1100) NULL') || !$this->ensureColumn('issued_ids', 'VARCHAR(400) NULL'))
         {
             return;
         }
@@ -410,16 +415,25 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             $table = $db->quoteName('#__jshopping_payment_method_payneteasy');
             $where = ' WHERE ' . $db->quoteName('client_id') . ' = ' . $db->quote((string) $order->order_number);
 
-            $ids   = array_merge($issued, (array) $this->issuedIds($order), array((string) $paynetId));
+            $ids   = array_merge($issued, (array) $this->issuedIds($order), $paynetId === '' ? array() : array($paynetId));
             // The newest ids of the order (an order is paid in a few attempts)
             $ids   = array_slice(array_values(array_unique($ids)), -20);
 
-            $form  = stripos((string) $url, 'https://') === 0
+            $form  = $paynetId !== '' && stripos((string) $url, 'https://') === 0
                 ? $paynetId . ' ' . (int) round((float) $order->order_total * 100) . ' ' . strtoupper(trim((string) $order->currency_code_iso)) . ' ' . $url
                 : null;
 
-            $db->setQuery('UPDATE ' . $table . ' SET ' . $db->quoteName('form_url') . ' = ' . ($form === null ? 'NULL' : $db->quote($form))
-                . ', ' . $db->quoteName('issued_ids') . ' = ' . $db->quote(implode(' ', $ids)) . $where);
+            // An address longer than the column is not kept (the customer waits for the result instead
+            // of opening the form again): the ids are saved all the same
+            if ($form !== null && strlen($form) > 1100)
+            {
+                $form = null;
+            }
+
+            // Without a new sale the form kept for the earlier one is left as it is
+            $db->setQuery('UPDATE ' . $table . ' SET '
+                . ($paynetId === '' ? '' : $db->quoteName('form_url') . ' = ' . ($form === null ? 'NULL' : $db->quote($form)) . ', ')
+                . $db->quoteName('issued_ids') . ' = ' . $db->quote(implode(' ', $ids)) . $where);
             $db->execute();
         }
         catch (\Throwable $e)
