@@ -50,12 +50,12 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
     }
 
     /**
-     * Select and execute needed payment action
+     * Select and execute needed payment action (called by showEndForm(), which catches any error)
      *
-     * @param       array           $paymentParams      Payment plugin config
-     * @param       jshopOrder      $order              Joomla order
+     * @param       array           $paymentConfig      Payment plugin config
+     * @param       OrderTable      $order              Joomla order
      */
-    public function showEndForm($paymentConfig, $order)
+    protected function endForm($paymentConfig, $order)
     {
         $this->useConfig($paymentConfig);
 
@@ -69,7 +69,7 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                 // or processing gets no payment form again
                 if ($order->order_status != $paymentConfig['transaction_pending_status'])
                 {
-                    $this->showError(\JText::_('JSHOP_PAYNETEASY_PENDING_STATUS_ERROR'));
+                    $this->refuseProcessedOrder($order, $paymentConfig);
                     break;
                 }
 
@@ -88,6 +88,12 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     break;
                 }
 
+                // A sale stored as refused is asked about before the card is entered again
+                if ($this->recheckStoredRefusal($order))
+                {
+                    break;
+                }
+
                 $this->showCardForm($order, false);
                 break;
             }
@@ -97,7 +103,7 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
 
                 if ($order->order_status != $paymentConfig['transaction_pending_status'])
                 {
-                    $this->showError(\JText::_('JSHOP_PAYNETEASY_PENDING_STATUS_ERROR'));
+                    $this->refuseProcessedOrder($order, $paymentConfig);
                     break;
                 }
 
@@ -128,6 +134,7 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                 $lock = $db->quote('pne_jshop_order_' . (int) $order->order_id);
                 $db->setQuery('SELECT GET_LOCK(' . $lock . ', 30)');
                 $locked = (int) $db->loadResult() === 1;
+                $shown  = false;
 
                 try
                 {
@@ -137,8 +144,12 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     $this->resolveUnknownMark($order);
                     if ($locked && !in_array($order->transaction_status, array('approved', 'processing', self::STATUS_UNKNOWN), true))
                     {
-
-                        $this->startSale($paymentConfig, $order, $card);
+                        // A sale stored as refused starts a new one only when the gateway confirms the refusal
+                        $shown = $this->recheckStoredRefusal($order);
+                        if (!$shown)
+                        {
+                            $this->startSale($paymentConfig, $order, $card);
+                        }
                     }
                 }
                 finally
@@ -148,6 +159,12 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     {
                         $db->setQuery('SELECT RELEASE_LOCK(' . $lock . ')')->execute();
                     }
+                }
+
+                // The earlier sale of the order decides: its page is shown already
+                if ($shown)
+                {
+                    break;
                 }
 
                 // The sale was not sent: there is no result to wait for
@@ -237,7 +254,68 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
         );
     }
 
-    public function checkTransaction($paymentParams, $order, $action)
+    /**
+     * A sale of the order stored as refused (declined, filtered, error) with its gateway id: "error" is
+     * also stored when a status check failed, so the gateway is asked before a new sale is started.
+     * - A refusal of the sale confirmed by the gateway: a new sale may start.
+     * - The sale is approved or still processing: the status page asks for it and applies its result.
+     * - Anything else (no usable answer, another operation): no new sale, the customer is told that
+     *   the result is not known and the merchant gets a note.
+     *
+     * @param       OrderTable      $order              Joomla order with the loaded payment status
+     *
+     * @return      boolean                             TRUE when the page is shown here and no new sale may start
+     */
+    protected function recheckStoredRefusal(OrderTable $order)
+    {
+        $paynetId = (string) $order->paynet_order_id;
+
+        if ($paynetId === '' || !in_array((string) $order->transaction_status, array('declined', 'filtered', 'error'), true))
+        {
+            return false;
+        }
+
+        $response = $this->attemptStatus($order, $paynetId);
+        $status   = $response && isset($response['status']) && is_scalar($response['status']) ? trim((string) $response['status']) : '';
+        $type     = $response && isset($response['transaction-type']) && is_scalar($response['transaction-type']) ? strtolower(trim((string) $response['transaction-type'])) : '';
+
+        if ($type === 'sale' && in_array($status, array('declined', 'filtered', 'error'), true))
+        {
+            return false;
+        }
+
+        if ($type === 'sale' && in_array($status, array('approved', 'processing'), true))
+        {
+            // The stored refusal was not the result of the sale: the status page checks the payment
+            // (its amount too) and finishes or cancels the order
+            $record = clone $order;
+            $record->transaction_status = 'processing';
+            $this->savePaymentStatus($record, true);
+
+            $this->showPaymentStatusUpdater($order);
+            return true;
+        }
+
+        if ($response)
+        {
+            $this->noteOpenAttempt($order, $paynetId, $type, $status);
+        }
+
+        $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+        return true;
+    }
+
+    /**
+     * Finish payment: the customer return and the gateway notification (called by checkTransaction(),
+     * which catches any error)
+     *
+     * @param       array           $paymentParams      Payment plugin config
+     * @param       OrderTable      $order              Joomla order
+     * @param       string          $action             Checkout action (notify, return, cancel)
+     *
+     * @return      array                               [<check_result_code>, <check_result_message>]
+     */
+    protected function finishTransaction($paymentParams, $order, $action)
     {
         $this->useConfig($paymentParams);
 
@@ -271,13 +349,17 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
             return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
         }
 
+        // No sale of the order was made
         if (empty($order->paynet_order_id))
         {
-            return array(3, \JText::_('JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED'));
+            return array(3, \JText::_('JSHOP_PAYNETEASY_PAYMENT_NOT_STARTED'));
         }
 
         // The id of the payment asked about: saving the status below clears it from the order
         $askedPaynetId = (string) $order->paynet_order_id;
+
+        // The stored status of the payment, kept when the answer is not applied
+        $storedStatus = $order->transaction_status;
 
         try
         {
@@ -285,13 +367,26 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                 ->getPaymentAggregate($paymentParams)
                 ->updateStatus($order);
         }
-        catch (Exception $e)
+        catch (\Throwable $e)
         {
             $this->logException($e);
+
+            // A sale with the status "error", or an approved operation that is not the payment (cancel,
+            // void, reversal, chargeback), ends in an exception of the library: the gateway is asked once
+            // more and a final status decides (answered with 200): a refusal of the sale fails the order,
+            // any other final status is left to the merchant with a note
+            $result = $this->settleAnswer($order, $askedPaynetId, $storedStatus, $this->attemptAnswer($order, $askedPaynetId));
+            if ($result !== null)
+            {
+                return $result;
+            }
+
+            $order->paynet_order_id    = $askedPaynetId;
+            $order->transaction_status = $storedStatus;
             $this->savePaymentStatus($order, true);
 
-            // The gateway could not be asked: a notification is answered with an error, the
-            // customer is not told that the payment failed
+            // No usable answer, or the payment is still processing: a notification is answered with an
+            // error, the customer is not told that the payment failed
             $this->retryNotification = true;
 
             return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));

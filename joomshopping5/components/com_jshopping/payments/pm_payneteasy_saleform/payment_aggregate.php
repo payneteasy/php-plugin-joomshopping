@@ -2,6 +2,8 @@
 
 namespace PaynetEasy\PaynetEasyApi;
 
+\defined('_JEXEC') or die();
+
 class SaleformPaymentAggregate extends AbstractPaymentAggregate
 {
     /**

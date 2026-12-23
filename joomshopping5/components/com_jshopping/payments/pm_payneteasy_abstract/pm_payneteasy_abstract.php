@@ -54,6 +54,26 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     protected $saleUnknown = false;
 
     /**
+     * TRUE once this request has passed a sale to the gateway client: after an unexpected error the
+     * customer is then told that the result is not known instead of "could not be started"
+     *
+     * @var boolean
+     */
+    protected $saleAttempted = false;
+
+    /**
+     * HTTP answers of the gateway that show that it did not take the request (redirect, refused
+     * access, unknown address or method, request too long, too many requests): the sale was not made
+     */
+    const NOT_SENT_HTTP_CODES = array(301, 307, 308, 401, 403, 404, 405, 411, 413, 414, 429);
+
+    /**
+     * Times the payment status page asks for the result (every 5 seconds) before it tells the customer
+     * that the result is not known yet
+     */
+    const STATUS_PAGE_ROUNDS = 24;
+
+    /**
      * Payment aggregate class
      *
      * @var string
@@ -168,10 +188,30 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     /**
      * Start payment
      *
-     * @param       array           $paymentParams      Payment plugin config
+     * @param       array           $paymentConfig      Payment plugin config
      * @param       OrderTable      $order              Joomla order
      */
     public function showEndForm($paymentConfig, $order)
+    {
+        // Any error ends here: the customer sees one of the fixed texts, the details go to the log
+        try
+        {
+            $this->endForm($paymentConfig, $order);
+        }
+        catch (\Throwable $e)
+        {
+            $this->logException($e);
+            $this->showError($this->saleAttempted ? \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN') : \JText::_('JSHOP_PAYNETEASY_PAYMENT_NOT_STARTED'));
+        }
+    }
+
+    /**
+     * Start payment (step 6 of the checkout)
+     *
+     * @param       array           $paymentConfig      Payment plugin config
+     * @param       OrderTable      $order              Joomla order
+     */
+    protected function endForm($paymentConfig, $order)
     {
         $this->useConfig($paymentConfig);
 
@@ -196,7 +236,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         // cancelled while this request waited)
         if ($order->order_status != $paymentConfig['transaction_pending_status'])
         {
-            $this->showError(\JText::_('JSHOP_PAYNETEASY_PENDING_STATUS_ERROR'));
+            $this->refuseProcessedOrder($order, $paymentConfig);
             return;
         }
 
@@ -278,7 +318,9 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             return true;
         }
 
-        if ($paynetId === '' || in_array($state->transaction_status, array('declined', 'error', 'filtered'), true))
+        // A stored refusal is asked about too: "error" is also saved when a status check failed, and
+        // the payment may still be open or paid
+        if ($paynetId === '')
         {
             return false;
         }
@@ -315,6 +357,15 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
 
         if ($status === 'processing' && strtolower($field('transaction-type')) === 'sale')
         {
+            // A stored refusal was not the result of the sale: the record says that it is open again, so
+            // its notification is applied
+            if ($state->transaction_status !== 'processing')
+            {
+                $record = clone $state;
+                $record->transaction_status = 'processing';
+                $this->savePaymentStatus($record, true);
+            }
+
             $formUrl = $this->loadFormUrl($order, $paynetId);
             if ($formUrl !== '')
             {
@@ -333,8 +384,176 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             return true;
         }
 
+        // Not one of the clear cases (for example a refund of the payment): no new form, the merchant
+        // is told once per payment, operation and status
+        if ($response)
+        {
+            $this->noteOpenAttempt($state, $paynetId, $field('transaction-type'), $status);
+        }
+
         $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
         return true;
+    }
+
+    /**
+     * The status of a payment of the order when the gateway confirms a refusal of the sale itself
+     * (declined, filtered or error of the operation sale), otherwise '' (no usable answer, another
+     * operation, or a status that is not a refusal)
+     *
+     * @param       object          $order              Order
+     * @param       string          $paynetId           Gateway id of the payment
+     *
+     * @return      string
+     */
+    protected function confirmedRefusal($order, $paynetId)
+    {
+        if (!preg_match('/^[0-9]{1,18}$/', (string) $paynetId))
+        {
+            return '';
+        }
+
+        $response = $this->attemptStatus($order, $paynetId);
+        if (!$response)
+        {
+            return '';
+        }
+
+        $status = isset($response['status']) && is_scalar($response['status']) ? trim((string) $response['status']) : '';
+        $type   = isset($response['transaction-type']) && is_scalar($response['transaction-type']) ? strtolower(trim((string) $response['transaction-type'])) : '';
+
+        return in_array($status, array('declined', 'filtered', 'error'), true) && $type === 'sale' ? $status : '';
+    }
+
+    /**
+     * The status answer of the gateway about one payment of the order
+     *
+     * @param       object          $order              Order
+     * @param       string          $paynetId           Gateway id of the payment
+     *
+     * @return      array                               [response or NULL without a usable answer, status, lower case operation]
+     */
+    protected function attemptAnswer($order, $paynetId)
+    {
+        $response = preg_match('/^[0-9]{1,18}$/', (string) $paynetId) ? $this->attemptStatus($order, $paynetId) : null;
+        if (!$response)
+        {
+            return array(null, '', '');
+        }
+
+        return array
+        (
+            $response,
+            isset($response['status']) && is_scalar($response['status']) ? trim((string) $response['status']) : '',
+            isset($response['transaction-type']) && is_scalar($response['transaction-type']) ? strtolower(trim((string) $response['transaction-type'])) : '',
+        );
+    }
+
+    /**
+     * Applies a status answer of the gateway about a payment of the order whose result or check failed.
+     * - No usable answer, the payment is still processing, or an approved sale of the order (the next
+     *   notification applies it): NULL, the failure is temporary.
+     * - A refusal of the sale itself: the order fails.
+     * - An approved sale of another amount or currency: result not known, merchant note.
+     * - Any other final status (approved cancel, void, reversal, chargeback, ...): it is not a payment
+     *   result, the order is left as it is and the merchant gets one note.
+     *
+     * @param       object          $order              Order with the loaded payment status
+     * @param       string          $paynetId           Gateway id of the payment
+     * @param       string|null     $storedStatus       Stored status of the payment, kept when nothing is applied
+     * @param       array           $answer             Result of attemptAnswer()
+     *
+     * @return      array|null                          [<check_result_code>, <check_result_message>], NULL when temporary
+     */
+    protected function settleAnswer($order, $paynetId, $storedStatus, array $answer)
+    {
+        list($response, $status, $type) = $answer;
+
+        if (!$response || $status === 'processing')
+        {
+            return null;
+        }
+
+        $order->paynet_order_id = (string) $paynetId;
+
+        if ($type === 'sale' && in_array($status, array('declined', 'filtered', 'error'), true))
+        {
+            $order->transaction_status = $status;
+            $this->savePaymentStatus($order, true);
+
+            return array(3, \JText::_('JSHOP_PAYNETEASY_PAYMENT_DECLINED'));
+        }
+
+        if ($type === 'sale' && $status === 'approved')
+        {
+            if ($this->isAmountOfOrder($response, $order))
+            {
+                return null;
+            }
+
+            $this->logAmountMismatch($order);
+            $order->transaction_status = self::STATUS_UNKNOWN;
+            $this->savePaymentStatus($order, true);
+
+            return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+        }
+
+        $this->noteOpenAttempt($order, $paynetId, $type, $status);
+        $order->transaction_status = $storedStatus;
+        $this->savePaymentStatus($order, true);
+
+        return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+    }
+
+    /**
+     * A merchant note about a payment result for the order (customer return or gateway notification)
+     * that did not pass the checks and was not applied. Only for a request that names a payment;
+     * once per payment, operation and status.
+     *
+     * @param       object          $order              Order
+     */
+    protected function noteRejectedResult($order)
+    {
+        $field = function ($name)
+        {
+            return isset($_REQUEST[$name]) && is_scalar($_REQUEST[$name]) ? strtolower(trim((string) $_REQUEST[$name])) : '';
+        };
+
+        $paynetId = $field('orderid');
+        if (!preg_match('/^[0-9]{1,18}$/', $paynetId))
+        {
+            return;
+        }
+
+        $clean = function ($value)
+        {
+            return preg_match('/^[a-z_-]{1,30}$/', $value) ? $value : '-';
+        };
+
+        $this->addOrderNote((int) $order->order_id, 'PaynetEasy: a payment result for this order (payment ' . $paynetId
+            . ', operation ' . $clean($field('type')) . ', status ' . $clean($field('status'))
+            . ') did not pass the checks and was not applied. Check the payment in the PaynetEasy merchant interface.');
+    }
+
+    /**
+     * A merchant note about a payment of the order whose state the plugin does not apply by itself:
+     * no new payment is started while it may be paid or open. Once per payment, operation and status.
+     *
+     * @param       object          $order              Order
+     * @param       string          $paynetId           Gateway id of the payment
+     * @param       string          $type               Operation the gateway reported
+     * @param       string          $status             Status the gateway reported
+     */
+    protected function noteOpenAttempt($order, $paynetId, $type, $status)
+    {
+        $clean = function ($value)
+        {
+            $value = strtolower(trim((string) $value));
+            return preg_match('/^[a-z_-]{1,30}$/', $value) ? $value : '-';
+        };
+
+        $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the payment ' . preg_replace('/[^0-9]/', '', (string) $paynetId)
+            . ' of this order has the operation ' . $clean($type) . ' with the status ' . $clean($status)
+            . ' in the gateway. The order is left as it is and no new payment is started for it: check the payment in the PaynetEasy merchant interface.');
     }
 
     /**
@@ -587,14 +806,14 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         $isPaid     = $probe->transaction_status === 'approved'
                    || ($paidStatus > 0 && (int) $order->order_status === $paidStatus);
 
-        // A payment whose result is not known may have been approved: the order is not
-        // cancelled, the gateway notification decides
-        $isOpen = $probe->transaction_status === self::STATUS_UNKNOWN;
+        // A payment whose result is not known, or that is still being processed, may be approved:
+        // the order is not cancelled, the gateway notification decides
+        $isOpen = in_array($probe->transaction_status, array(self::STATUS_UNKNOWN, 'processing'), true);
 
         if ((string) $order->order_hash === '' || !hash_equals((string) $order->order_hash, $hash) || $isPaid || $isOpen)
         {
-            \Joomla\Component\Jshopping\Site\Helper\Helper::saveToLog('payment.log', 'PaynetEasy: cancel of order ' . (int) $order->order_id
-                . ($isPaid ? ' refused, the order is paid' : ($isOpen ? ' refused, the payment result is not known' : ' refused, wrong order hash')));
+            $this->paymentLog('PaynetEasy: cancel of order ' . (int) $order->order_id
+                . ($isPaid ? ' refused, the order is paid' : ($isOpen ? ' refused, the payment result is not known yet' : ' refused, wrong order hash')));
             \JFactory::getApplication()->redirect(\Joomla\CMS\Uri\Uri::root());
         }
     }
@@ -609,6 +828,32 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
      * @return      array                               [<check_result_code>, <check_result_message>]
      */
     public function checkTransaction($paymentParams, $order, $action)
+    {
+        // Any error ends here: the order is left as it is, a notification is repeated, the customer
+        // sees one of the fixed texts and the details go to the log
+        try
+        {
+            return $this->finishTransaction($paymentParams, $order, $action);
+        }
+        catch (\Throwable $e)
+        {
+            $this->logException($e);
+            $this->retryNotification = true;
+
+            return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+        }
+    }
+
+    /**
+     * Finish payment: the customer return and the gateway notification
+     *
+     * @param       array           $paymentParams      Payment plugin config
+     * @param       OrderTable      $order              Joomla order
+     * @param       string          $action             Checkout action (notify, return, cancel)
+     *
+     * @return      array                               [<check_result_code>, <check_result_message>]
+     */
+    protected function finishTransaction($paymentParams, $order, $action)
     {
         $this->useConfig($paymentParams);
 
@@ -650,27 +895,81 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
 
         $this->adoptPaynetId($order);
 
+        // A result for the payment that is stored as refused: the library does not apply a result to a
+        // refused payment, and "error" is also stored when a status check failed. The gateway is asked first
+        $notified = isset($_REQUEST['orderid']) && is_scalar($_REQUEST['orderid']) ? trim((string) $_REQUEST['orderid']) : '';
+        if (    $notified !== ''
+            &&  $notified === (string) $order->paynet_order_id
+            &&  in_array((string) $order->transaction_status, array('declined', 'filtered', 'error'), true))
+        {
+            $answer = $this->attemptAnswer($order, $notified);
+
+            if ($answer[0] && $answer[2] === 'sale' && in_array($answer[1], array('approved', 'processing'), true))
+            {
+                // The sale is open or approved: the result is applied as usual (an approval is confirmed
+                // by the library with its own status request)
+                $order->transaction_status = 'processing';
+                $record = clone $order;
+                $this->savePaymentStatus($record, true);
+            }
+            else
+            {
+                $result = $this->settleAnswer($order, $notified, (string) $order->transaction_status, $answer);
+                if ($result === null)
+                {
+                    // The status can not be read now: the notification is repeated
+                    $this->retryNotification = true;
+                    return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+                }
+
+                return $result;
+            }
+        }
+
+        // The stored status of the payment, kept when a result is not applied
+        $storedStatus = $order->transaction_status;
+
         try
         {
             $response = $this->getPaymentAggregate($paymentParams)
                 ->finishSale($order, $_REQUEST);
         }
-        catch (Exception $e)
+        catch (\Throwable $e)
         {
             $this->logException($e);
+
+            $invalid   = $e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException;
+            $temporary = self::isTemporaryFailure($e);
+
+            // A result that did not pass the checks is not applied: the merchant is told once, the
+            // notification is not repeated
+            if ($invalid && !$temporary)
+            {
+                $this->noteRejectedResult($order);
+                $order->transaction_status = $storedStatus;
+                $this->savePaymentStatus($order, true);
+
+                return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+            }
+
+            // Otherwise (an error answer, a gateway or network error, a status the gateway does not
+            // confirm) the gateway is asked once about the payment, and a final status decides: a refusal
+            // of the sale fails the order, any other final status is left to the merchant with a note
+            $paynetId = (string) $order->paynet_order_id;
+            $result   = $this->settleAnswer($order, $paynetId, $storedStatus, $this->attemptAnswer($order, $paynetId));
+            if ($result !== null)
+            {
+                return $result;
+            }
+
+            $order->transaction_status = $storedStatus;
             $this->savePaymentStatus($order, true);
 
-            // Notification data that did not pass the validation is not repeated; a gateway or network
-            // error is, and so is a status the gateway does not confirm yet (the status request failed,
-            // or the gateway does not report the payment as approved yet)
-            $temporary = self::isTemporaryFailure($e);
-            $this->retryNotification = $temporary || !($e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException);
+            // No usable answer, or the payment is still processing: the notification is repeated. An
+            // error is not a decline: the order is left as it is, the payment may exist
+            $this->retryNotification = true;
 
-            // An error is not a decline: leave the order status unchanged. Only data that did not
-            // pass the checks says that this request is not a payment result; otherwise the
-            // payment may exist
-            return array(0, $e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException && !$temporary
-                ? \JText::_('JSHOP_PAYNETEASY_PAYMENT_NOT_PASSED') : \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+            return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
         }
 
         $this->savePaymentStatus($order, true);
@@ -693,12 +992,18 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     /**
      * Start sale
      *
-     * @param       array           $paymentParams      Payment plugin config
+     * @param       array           $paymentConfig      Payment plugin config
      * @param       OrderTable      $order              Joomla order
      */
     protected function startSale($paymentConfig, OrderTable $order, array $card = array())
     {
         $this->useConfig($paymentConfig);
+
+        // A new sale is a new transaction: the gateway id and status of an earlier refused attempt of the
+        // order are not taken into it (the library refuses a sale for a transaction that is not new)
+        $order->paynet_order_id    = null;
+        $order->payment_status     = null;
+        $order->transaction_status = null;
 
         try
         {
@@ -707,9 +1012,10 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             {
                 $aggregate->setCreditCard($card);
             }
+            $this->saleAttempted = true;
             $response = $aggregate->startSale($order, $this->getReturnUrl($order), $this->getCallbackUrl($order));
         }
-        catch (Exception $e)
+        catch (\Throwable $e)
         {
             $this->logException($e);
 
@@ -722,8 +1028,9 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
 
             if ($e instanceof \PaynetEasy\PaynetEasyApi\Exception\RequestException)
             {
-                // The gateway client knows when the connection was never ready
-                $requestMade = $e->isConnected();
+                // The gateway client knows when the connection was never ready; an HTTP answer that
+                // shows that the gateway did not take the request means that no sale was made
+                $requestMade = $e->isConnected() && !self::isNotSentHttpAnswer($e);
             }
             elseif ($e instanceof \PaynetEasy\PaynetEasyApi\Exception\ResponseException)
             {
@@ -742,13 +1049,18 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
                 $this->savePaymentStatus($order);
                 $this->stampUnknown($clientId);
                 $this->saleUnknown = true;
+
+                $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the payment request of this order sent at ' . gmdate('Y-m-d H:i') . ' UTC'
+                    . ' got no answer from the gateway, so its result is not known. No new payment is started for the order until the gateway'
+                    . ' reports the payment or 30 minutes pass: check the payment in the PaynetEasy merchant interface.');
                 $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
 
                 return;
             }
 
-            // The request did not leave (no connection): the order is kept and can be paid again
-            if ($e instanceof \PaynetEasy\PaynetEasyApi\Exception\RequestException)
+            // The request did not leave (no connection, or the gateway did not take it), or an error of
+            // the plugin before the request: the order is kept and can be paid again
+            if ($e instanceof \PaynetEasy\PaynetEasyApi\Exception\RequestException || !($e instanceof \Exception))
             {
                 $this->saleRefused = true;
                 $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_NOT_STARTED'));
@@ -781,7 +1093,7 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     /**
      * Updates payment status
      *
-     * @param       array           $paymentParams      Payment plugin config
+     * @param       array           $paymentConfig      Payment plugin config
      * @param       OrderTable      $order              Joomla order
      */
     protected function updatePaymentStatus($paymentConfig, $order)
@@ -807,9 +1119,23 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
                 ->getPaymentAggregate($paymentConfig)
                 ->updateStatus($order);
         }
-        catch (Exception $e)
+        catch (\Throwable $e)
         {
             $this->logException($e);
+
+            // A sale with the status "error" ends in an exception of the library: a refusal of the sale
+            // that the gateway confirms is its result
+            $refused = $this->confirmedRefusal($order, (string) $storedPaynetId);
+            if ($refused !== '')
+            {
+                $order->paynet_order_id    = $storedPaynetId;
+                $order->transaction_status = $refused;
+                $this->savePaymentStatus($order, true);
+                $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_DECLINED'));
+                $this->cancelOrder($order);
+                return;
+            }
+
             $this->savePaymentStatus($order, true);
             $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
 
@@ -1004,13 +1330,19 @@ $paymentStatus = $db->loadObject();
     }
 
     /**
-     * Writes that an approved payment has another amount or currency than the order.
+     * Writes that an approved payment has another amount or currency than the order (or is not a
+     * sale), and tells the merchant once per payment.
      *
-     * @param       OrderTable      $order          Joomla order
+     * @param       OrderTable      $order          Joomla order with the gateway id of the payment
      */
     protected function logAmountMismatch(OrderTable $order)
     {
         $this->logException(new Exception('Approved amount or currency differs from the order ' . (int) $order->order_id));
+
+        $paynetId = preg_replace('/[^0-9]/', '', (string) $order->paynet_order_id);
+        $this->addOrderNote((int) $order->order_id, 'PaynetEasy: the gateway reports the payment ' . ($paynetId === '' ? '-' : $paynetId)
+            . ' of this order as approved, but not as a sale of the amount and currency of the order. The order is left as it is'
+            . ' and no new payment is started for it: check the payment in the PaynetEasy merchant interface.');
     }
 
     /**
@@ -1717,6 +2049,7 @@ $paymentStatus = $db->loadObject();
 
         if ($this->retryNotification)
         {
+            header('Retry-After: 60');
             http_response_code(503);
             echo 'error';
             exit;
@@ -1731,11 +2064,11 @@ $paymentStatus = $db->loadObject();
      * gateway does not report the payment as approved yet. An error answer to the status request
      * lists all fields, the status among them: it is temporary too. The result may still come.
      *
-     * @param       Exception       $e
+     * @param       \Throwable      $e
      *
      * @return      boolean
      */
-    protected static function isTemporaryFailure(Exception $e)
+    protected static function isTemporaryFailure(\Throwable $e)
     {
         if (!($e instanceof \PaynetEasy\PaynetEasyApi\Exception\ValidationException))
         {
@@ -1744,6 +2077,32 @@ $paymentStatus = $db->loadObject();
 
         return $e->getPrevious() !== null
             || (bool) preg_match('/not confirmed by the gateway: (.*, )?status(,|$)/', $e->getMessage());
+    }
+
+    /**
+     * True when the gateway client got an HTTP answer that shows that the gateway did not take the
+     * request (NOT_SENT_HTTP_CODES): the sale was not made. The library gives the HTTP code as the
+     * code of the exception and in its message ("HTTP code: '404'"); a cURL error has its own code
+     * and another message, so the code is used only together with that message.
+     *
+     * @param       \Throwable      $e
+     *
+     * @return      boolean
+     */
+    protected static function isNotSentHttpAnswer(\Throwable $e)
+    {
+        $code = 0;
+
+        if (method_exists($e, 'getHttpCode'))
+        {
+            $code = (int) $e->getHttpCode();
+        }
+        elseif (preg_match("/HTTP code: '?([0-9]{3})/", (string) $e->getMessage(), $match))
+        {
+            $code = (int) $e->getCode() === (int) $match[1] || (int) $e->getCode() === 0 ? (int) $match[1] : 0;
+        }
+
+        return in_array($code, self::NOT_SENT_HTTP_CODES, true);
     }
 
     /**
@@ -1810,7 +2169,17 @@ $paymentStatus = $db->loadObject();
     protected function showPaymentStatusUpdater(OrderTable $order)
     {
         \JFactory::getSession()->set('jshop_send_end_form', 0);
-        $formAction = $this->getActionUrl('', $order, 6) . '&payment_stage=status';
+
+        // The page asks again every 5 seconds, STATUS_PAGE_ROUNDS times at most: then the customer is told
+        // that the result is not known yet (the gateway notification still applies it)
+        $round = (int) \JFactory::getApplication()->input->getInt('pne_round', 0);
+        if ($round >= self::STATUS_PAGE_ROUNDS)
+        {
+            $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+            return;
+        }
+
+        $formAction = $this->getActionUrl('', $order, 6) . '&payment_stage=status&pne_round=' . (max(0, $round) + 1);
 
         require_once __DIR__ . '/status_form.php';
     }
@@ -1907,9 +2276,9 @@ $paymentStatus = $db->loadObject();
     /**
      * Log exception
      *
-     * @param       Exception       $exception          Exception to log
+     * @param       \Throwable      $exception          Exception or error to log
      */
-    protected function logException(Exception $exception)
+    protected function logException(\Throwable $exception)
     {
         // Validation messages quote the rejected value, which may be a card
         // number or a CVV: the values and long digit runs are masked, no trace
@@ -1917,7 +2286,41 @@ $paymentStatus = $db->loadObject();
         $message = preg_replace("/Value '.*?' (does not|is not)/s", "Value '***' $1", $message);
         $message = preg_replace('/\d{7,}/', '***', $message);
 
-        \JLog::add($message, JLog::ERROR);
+        // The plugin's own category and log file (logs/payneteasy.php), registered once per request
+        static $registered = false;
+        if (!$registered)
+        {
+            $registered = true;
+            \Joomla\CMS\Log\Log::addLogger(array('text_file' => 'payneteasy.php'), \Joomla\CMS\Log\Log::ALL, array('payneteasy'));
+        }
+
+        \Joomla\CMS\Log\Log::add($message, \Joomla\CMS\Log\Log::ERROR, 'payneteasy');
+    }
+
+    /**
+     * A line in the payment log of JoomShopping, where the shop administrator looks for payment errors
+     *
+     * @param       string          $text               Log line
+     */
+    protected function paymentLog($text)
+    {
+        \Joomla\Component\Jshopping\Site\Helper\Helper::saveToLog('payment.log', $text);
+    }
+
+    /**
+     * Step 6 for an order that no longer waits for payment: the customer gets the fixed text, the
+     * reason (also a settings hint for the administrator) goes to the payment log only
+     *
+     * @param       object          $order              Joomla order
+     * @param       array           $paymentConfig      Payment plugin config
+     */
+    protected function refuseProcessedOrder($order, $paymentConfig)
+    {
+        $this->paymentLog('PaynetEasy: no payment is started for order ' . (int) $order->order_id . ', it does not wait for payment (status '
+            . (int) $order->order_status . '). If new orders get this, the default order status must match the "order status for pending payments"'
+            . ' of the payment method (now ' . (int) ($paymentConfig['transaction_pending_status'] ?? 0) . ').');
+
+        $this->showError(\JText::_('JSHOP_PAYNETEASY_ORDER_PROCESSED'));
     }
 
     /**

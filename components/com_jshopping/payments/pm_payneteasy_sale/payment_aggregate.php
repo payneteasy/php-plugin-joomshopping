@@ -2,6 +2,8 @@
 
 namespace PaynetEasy\PaynetEasyApi;
 
+\defined('_JEXEC') or die();
+
 use jshopOrder;
 
 class SalePaymentAggregate extends AbstractPaymentAggregate
@@ -127,7 +129,7 @@ class SalePaymentAggregate extends AbstractPaymentAggregate
                 ->where($db->quoteName('order_id') . ' = ' . (int) $joomlaOrder->order_id);
             $db->setQuery($query)->execute();
         }
-        catch (\Exception $e)
+        catch (\Throwable $e)
         {
             // Only the fact is logged: the card data must not appear in the log
             \JLog::add('Card data of the order could not be erased', \JLog::ERROR);
