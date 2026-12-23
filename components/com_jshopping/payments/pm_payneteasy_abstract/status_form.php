@@ -1,3 +1,4 @@
+<?php defined('_JEXEC') or die(); ?>
 <div>
     <h2><?php print _JSHOP_PAYNETEASY_PAYMENT_PROCESSING; ?></h2>
 

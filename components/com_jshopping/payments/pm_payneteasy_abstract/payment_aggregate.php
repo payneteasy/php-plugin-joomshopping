@@ -2,6 +2,8 @@
 
 namespace PaynetEasy\PaynetEasyApi;
 
+\defined('_JEXEC') or die();
+
 use PaynetEasy\PaynetEasyApi\PaymentData\PaymentTransaction;
 use PaynetEasy\PaynetEasyApi\PaymentProcessor;
 use PaynetEasy\PaynetEasyApi\Transport\CallbackResponse;
