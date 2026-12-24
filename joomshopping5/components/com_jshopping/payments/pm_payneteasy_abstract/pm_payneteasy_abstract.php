@@ -74,6 +74,27 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
     const STATUS_PAGE_ROUNDS = 24;
 
     /**
+     * Milliseconds of the window of a key: customer requests ask the gateway about an order at most once
+     * per window, and the same signed result (notification or customer return) is processed at most once
+     */
+    const STATUS_WINDOW_MS = 3000;
+
+    /**
+     * Seconds after which the gateway is asked to repeat a notification answered with an error
+     *
+     * @var integer
+     */
+    protected $retryAfter = 60;
+
+    /**
+     * Whether this request may ask the gateway about the order: NULL until a customer request needs it
+     * (the window of the order is taken then), TRUE for a signed result that passed its own window
+     *
+     * @var boolean|null
+     */
+    protected $windowPassed = null;
+
+    /**
      * Payment aggregate class
      *
      * @var string
@@ -323,6 +344,13 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         if ($paynetId === '')
         {
             return false;
+        }
+
+        // The gateway was asked about the order a moment ago: the customer waits for the next round
+        if (!$this->ownerMayAsk($order))
+        {
+            $this->showPaymentStatusUpdater($order);
+            return true;
         }
 
         $response = $this->attemptStatus($state, $paynetId);
@@ -833,6 +861,15 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         // sees one of the fixed texts and the details go to the log
         try
         {
+            $this->useConfig($paymentParams);
+
+            // A signed result has its own window: the same one is processed at most once in it
+            $result = $this->passSignedWindow($order, $action);
+            if ($result !== null)
+            {
+                return $result;
+            }
+
             return $this->finishTransaction($paymentParams, $order, $action);
         }
         catch (\Throwable $e)
@@ -902,6 +939,12 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
             &&  $notified === (string) $order->paynet_order_id
             &&  in_array((string) $order->transaction_status, array('declined', 'filtered', 'error'), true))
         {
+            // A request without the signature asks the gateway at most once per window for the order
+            if (!$this->ownerMayAsk($order))
+            {
+                return $this->waitForResult($order, $action);
+            }
+
             $answer = $this->attemptAnswer($order, $notified);
 
             if ($answer[0] && $answer[2] === 'sale' && in_array($answer[1], array('approved', 'processing'), true))
@@ -1107,6 +1150,13 @@ abstract class pm_payneteasy_abstract extends PaymentRoot
         if ($order->transaction_status === self::STATUS_UNKNOWN)
         {
             $this->showError(\JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+            return;
+        }
+
+        // The gateway was asked about the order a moment ago: the customer waits for the next round
+        if (!$this->ownerMayAsk($order))
+        {
+            $this->showPaymentStatusUpdater($order);
             return;
         }
 
@@ -1496,6 +1546,12 @@ $paymentStatus = $db->loadObject();
             {
                 $since += 1000000000;
             }
+        }
+
+        // The gateway was asked about the order a moment ago: the mark stays for now
+        if (!$this->ownerMayAsk($order))
+        {
+            return;
         }
 
         $found = $this->findLostSale($order, $legacy ? 0 : $since);
@@ -1906,6 +1962,312 @@ $paymentStatus = $db->loadObject();
     }
 
     /**
+     * A field of the request as a trimmed string ('' when it is missing or not a string)
+     *
+     * @param       string          $name               Field name
+     *
+     * @return      string
+     */
+    protected static function requestField($name)
+    {
+        return isset($_REQUEST[$name]) && is_scalar($_REQUEST[$name]) ? trim((string) $_REQUEST[$name]) : '';
+    }
+
+    /**
+     * TRUE when the request carries a payment result of this order signed with the merchant key:
+     * sha1(status + orderid + client_orderid + key)
+     *
+     * @param       object          $order              Joomla order
+     *
+     * @return      boolean
+     */
+    protected function isSignedResult($order)
+    {
+        $key      = isset($this->activeConfig['signing_key']) ? (string) $this->activeConfig['signing_key'] : '';
+        $paynetId = self::requestField('orderid');
+        $clientId = self::requestField('client_orderid');
+        $control  = strtolower(self::requestField('control'));
+
+        return  $key !== ''
+            &&  $control !== ''
+            &&  preg_match('/^[0-9]{1,18}$/', $paynetId)
+            &&  $clientId !== ''
+            &&  $clientId === (string) $order->order_number
+            &&  hash_equals(sha1(self::requestField('status') . $paynetId . $clientId . $key), $control);
+    }
+
+    /**
+     * A signed result (gateway notification or customer return) is not limited by the window of the order,
+     * but the same one is processed at most once per window: the notification and the customer return have
+     * separate keys. A repeated notification is asked to come later, a repeated return waits on the page.
+     * A request without the signature is left to the window of the order (ownerMayAsk()).
+     *
+     * @param       object          $order              Joomla order
+     * @param       string          $action             Checkout action (notify, return)
+     *
+     * @return      array|null                          Result for JoomShopping, NULL when the request goes on
+     */
+    protected function passSignedWindow($order, $action)
+    {
+        if (!$this->isSignedResult($order))
+        {
+            return null;
+        }
+
+        $notify = $action === 'notify';
+        $key    = ($notify ? 'n:' : 'r:') . sha1((int) $order->order_id . '|' . strtolower(self::requestField('control')));
+
+        if ($this->claimWindow($key))
+        {
+            $this->windowPassed = true;
+            return null;
+        }
+
+        return $this->waitForResult($order, $action, true);
+    }
+
+    /**
+     * TRUE when a customer request (step 6, a return or a notification without the signature) may ask the
+     * gateway about the order now: at most once per window for the order. The window is taken at the first
+     * question of the request, the later ones of the same request follow it. A signed result has passed its
+     * own window already.
+     *
+     * @param       object          $order              Joomla order
+     *
+     * @return      boolean
+     */
+    protected function ownerMayAsk($order)
+    {
+        if ($this->windowPassed === null)
+        {
+            $this->windowPassed = $this->claimWindow('o:' . (int) $order->order_id);
+        }
+
+        return $this->windowPassed;
+    }
+
+    /**
+     * As ownerMayAsk(), but when the window of the order is taken the rest of it is waited out once (at most
+     * STATUS_WINDOW_MS) and the window is taken then: for the card form, whose card would have to be typed
+     * again otherwise. FALSE when another request took the window meanwhile.
+     *
+     * @param       object          $order              Joomla order
+     *
+     * @return      boolean
+     */
+    protected function ownerMayAskAfterWait($order)
+    {
+        if ($this->ownerMayAsk($order))
+        {
+            return true;
+        }
+
+        $key = 'o:' . (int) $order->order_id;
+        usleep(1000 * $this->windowRemainingMs($key));
+        $this->windowPassed = $this->claimWindow($key);
+
+        return $this->windowPassed;
+    }
+
+    /**
+     * Milliseconds left of the window of a key (a little more, so that it is over then), at most
+     * STATUS_WINDOW_MS; the whole window when it can not be read
+     *
+     * @param       string          $key                Key of the window
+     *
+     * @return      integer
+     */
+    protected function windowRemainingMs($key)
+    {
+        try
+        {
+            $db = JFactory::getDbo();
+            $db->setQuery('SELECT ' . $db->quoteName('asked') . ' FROM ' . $db->quoteName('#__jshopping_payment_method_payneteasy_window')
+                . ' WHERE ' . $db->quoteName('wkey') . ' = ' . $db->quote((string) $key));
+            $asked = (float) $db->loadResult();
+        }
+        catch (\Throwable $e)
+        {
+            return self::STATUS_WINDOW_MS;
+        }
+
+        $left = (int) ceil($asked + self::STATUS_WINDOW_MS - floor(microtime(true) * 1000)) + 20;
+
+        return max(0, min(self::STATUS_WINDOW_MS, $left));
+    }
+
+    /**
+     * The answer within the window, without a question to the gateway: a notification is asked to come
+     * again in a few seconds, the customer gets the waiting page that sends the return again
+     *
+     * @param       object          $order              Joomla order
+     * @param       string          $action             Checkout action (notify, return)
+     * @param       boolean         $signed             TRUE when the return is signed: the page sends its fields again
+     *
+     * @return      array                               [<check_result_code>, <check_result_message>]
+     */
+    protected function waitForResult($order, $action, $signed = false)
+    {
+        if ($action === 'notify')
+        {
+            $this->retryNotification = true;
+            $this->retryAfter        = (int) ceil(self::STATUS_WINDOW_MS / 1000);
+        }
+        else
+        {
+            $this->showReturnWaitingPage($order, $signed);
+        }
+
+        // The order is left as it is
+        return array(0, \JText::_('JSHOP_PAYNETEASY_PAYMENT_UNKNOWN'));
+    }
+
+    /**
+     * The waiting page for a customer return within the window: it is shown on its own (the checkout would
+     * redirect after the return) and sends the return again after a few seconds, with the signed fields
+     * when the return was signed. After STATUS_PAGE_ROUNDS rounds the customer is told that the result is
+     * not known yet (the gateway notification still applies it). The page is sent from the shop itself,
+     * so the next round brings the session of the customer.
+     *
+     * @param       object          $order              Joomla order
+     * @param       boolean         $signed             TRUE when the return is signed
+     */
+    protected function showReturnWaitingPage($order, $signed)
+    {
+        $round = (int) \JFactory::getApplication()->input->getInt('pne_round', 0);
+        if ($round >= self::STATUS_PAGE_ROUNDS)
+        {
+            return;
+        }
+
+        $formAction   = $this->getActionUrl('return', $order) . '&pne_round=' . (max(0, $round) + 1);
+        $hiddenFields = array();
+
+        if ($signed)
+        {
+            // The fields of the signed return (the address of the return carries its own fields)
+            $reserved = array('option', 'controller', 'task', 'act', 'js_paymentclass', 'order_id', 'hash', 'pne_round', 'Itemid', 'lang', 'no_lang', 'wmiframe');
+            foreach (array_merge($_GET, $_POST) as $name => $value)
+            {
+                if (    count($hiddenFields) < 50
+                    &&  is_string($name) && preg_match('/^[A-Za-z0-9_.-]{1,64}$/', $name)
+                    &&  !in_array($name, $reserved, true)
+                    &&  is_scalar($value) && strlen((string) $value) <= 2048)
+                {
+                    $hiddenFields[$name] = (string) $value;
+                }
+            }
+        }
+
+        while (ob_get_level() > 0)
+        {
+            ob_end_clean();
+        }
+
+        header('Content-Type: text/html; charset=UTF-8');
+        header('Cache-Control: no-store, private');
+        header('X-Robots-Tag: noindex');
+
+        echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>'
+            . htmlspecialchars(\JText::_('JSHOP_PAYNETEASY_PAYMENT_PROCESSING'), ENT_QUOTES, 'UTF-8')
+            . '</title></head><body>';
+        require __DIR__ . '/status_form.php';
+        echo '</body></html>';
+
+        \JFactory::getApplication()->close();
+    }
+
+    /**
+     * Takes the window of a key (an order for customer requests, a signed result): FALSE when the key was
+     * taken less than STATUS_WINDOW_MS ago. The window is taken by one statement on its row, so no lock
+     * is needed (the lock of the order may be held). When the table can not be used the request is not
+     * limited.
+     *
+     * @param       string          $key                Key of the window
+     *
+     * @return      boolean
+     */
+    protected function claimWindow($key)
+    {
+        // Per request: FALSE once the table could not be used
+        static $usable = true;
+        if (!$usable)
+        {
+            return true;
+        }
+
+        $now = sprintf('%.0f', floor(microtime(true) * 1000));
+
+        try
+        {
+            $db    = JFactory::getDbo();
+            $table = $db->quoteName('#__jshopping_payment_method_payneteasy_window');
+
+            try
+            {
+                $claimed = $this->takeWindow($db, $table, $key, $now);
+            }
+            catch (\Throwable $e)
+            {
+                // The table is created when it is missing (an update of the plugin does not run install.sql)
+                $db->setQuery('CREATE TABLE IF NOT EXISTS ' . $table . ' (' . $db->quoteName('wkey') . ' VARCHAR(64) NOT NULL PRIMARY KEY, '
+                    . $db->quoteName('asked') . ' BIGINT UNSIGNED NOT NULL)');
+                $db->execute();
+
+                $claimed = $this->takeWindow($db, $table, $key, $now);
+            }
+
+            // Old windows are removed now and then
+            if ($claimed && mt_rand(1, 100) === 1)
+            {
+                $db->setQuery('DELETE FROM ' . $table . ' WHERE ' . $db->quoteName('asked') . ' < ' . sprintf('%.0f', (float) $now - 3600000));
+                $db->execute();
+            }
+
+            return $claimed;
+        }
+        catch (\Throwable $e)
+        {
+            $usable = false;
+            $this->logException(new Exception('The window table is not available, the request is not limited: ' . get_class($e)));
+
+            return true;
+        }
+    }
+
+    /**
+     * Takes the window of a key in the table: a new key is inserted, an expired one is moved to now. Each
+     * statement changes the row only when the window is free, so of two parallel requests one takes it.
+     *
+     * @param       object          $db                 Database driver
+     * @param       string          $table              Quoted table name
+     * @param       string          $key                Key of the window
+     * @param       string          $now                Milliseconds now
+     *
+     * @return      boolean                             TRUE when the window is taken by this request
+     */
+    protected function takeWindow($db, $table, $key, $now)
+    {
+        $db->setQuery('INSERT IGNORE INTO ' . $table . ' (' . $db->quoteName('wkey') . ', ' . $db->quoteName('asked') . ')'
+            . ' VALUES (' . $db->quote((string) $key) . ', ' . $now . ')');
+        $db->execute();
+
+        if ((int) $db->getAffectedRows() > 0)
+        {
+            return true;
+        }
+
+        // A clock that went back does not keep the window closed
+        $db->setQuery('UPDATE ' . $table . ' SET ' . $db->quoteName('asked') . ' = ' . $now
+            . ' WHERE ' . $db->quoteName('wkey') . ' = ' . $db->quote((string) $key)
+            . ' AND (' . $db->quoteName('asked') . ' <= ' . sprintf('%.0f', (float) $now - self::STATUS_WINDOW_MS)
+            . ' OR ' . $db->quoteName('asked') . ' > ' . $now . ')');
+        $db->execute();
+
+        return (int) $db->getAffectedRows() > 0;
+    }
+
+    /**
      * The payment config with the signing key to use: a new key typed in the settings
      * form, otherwise the key kept in the form in encrypted form, otherwise the key as
      * saved by an older version.
@@ -2049,7 +2411,7 @@ $paymentStatus = $db->loadObject();
 
         if ($this->retryNotification)
         {
-            header('Retry-After: 60');
+            header('Retry-After: ' . (int) $this->retryAfter);
             http_response_code(503);
             echo 'error';
             exit;
@@ -2165,8 +2527,9 @@ $paymentStatus = $db->loadObject();
      * Redirect to update payment status form
      *
      * @param       OrderTable      $order      Joomla order
+     * @param       string          $stage      Payment stage of step 6 that the page opens again
      */
-    protected function showPaymentStatusUpdater(OrderTable $order)
+    protected function showPaymentStatusUpdater(OrderTable $order, $stage = 'status')
     {
         \JFactory::getSession()->set('jshop_send_end_form', 0);
 
@@ -2179,7 +2542,7 @@ $paymentStatus = $db->loadObject();
             return;
         }
 
-        $formAction = $this->getActionUrl('', $order, 6) . '&payment_stage=status&pne_round=' . (max(0, $round) + 1);
+        $formAction = $this->getActionUrl('', $order, 6) . '&payment_stage=' . ($stage === 'start' ? 'start' : 'status') . '&pne_round=' . (max(0, $round) + 1);
 
         require_once __DIR__ . '/status_form.php';
     }

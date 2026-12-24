@@ -25,3 +25,9 @@ CREATE TABLE IF NOT EXISTS `#__jshopping_payment_method_payneteasy`
     `unknown_since`         INT UNSIGNED NULL,
     INDEX(`paynet_id`)
 );
+
+CREATE TABLE IF NOT EXISTS `#__jshopping_payment_method_payneteasy_window`
+(
+    `wkey`                  VARCHAR(64) NOT NULL PRIMARY KEY,
+    `asked`                 BIGINT UNSIGNED NOT NULL
+);
