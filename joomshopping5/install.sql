@@ -29,3 +29,11 @@ CREATE TABLE IF NOT EXISTS `#__jshopping_payment_method_payneteasy`
     `unknown_since`         INT UNSIGNED NULL,
     INDEX(`paynet_id`)
 );
+
+-- Short windows of the gateway status requests (at most one per order in 3 seconds). An update of the
+-- plugin does not run this file: the plugin creates the table when it is missing
+CREATE TABLE IF NOT EXISTS `#__jshopping_payment_method_payneteasy_window`
+(
+    `wkey`                  VARCHAR(64) NOT NULL PRIMARY KEY,
+    `asked`                 BIGINT UNSIGNED NOT NULL
+);

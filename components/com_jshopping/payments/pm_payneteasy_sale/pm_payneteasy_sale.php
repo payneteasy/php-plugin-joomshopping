@@ -143,7 +143,7 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
                     if ($locked && !in_array($order->transaction_status, array('approved', 'processing', self::STATUS_UNKNOWN), true))
                     {
                         // A sale stored as refused starts a new one only when the gateway confirms the refusal
-                        $shown = $this->recheckStoredRefusal($order);
+                        $shown = $this->recheckStoredRefusal($order, true);
                         if (!$shown)
                         {
                             $this->startSale($paymentConfig, $order, $card);
@@ -259,18 +259,30 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
      * - The sale is approved or still processing: the status page asks for it and applies its result.
      * - Anything else (no usable answer, another operation): no new sale, the customer is told that
      *   the result is not known and the merchant gets a note.
+     * - The gateway was asked a moment ago (the window of the order is taken): the waiting page brings the
+     *   customer back to the start stage.
      *
      * @param       jshopOrder      $order              Joomla order with the loaded payment status
+     * @param       boolean         $waitForWindow      TRUE with a sent card: the rest of the window is waited out once
      *
      * @return      boolean                             TRUE when the page is shown here and no new sale may start
      */
-    protected function recheckStoredRefusal(jshopOrder $order)
+    protected function recheckStoredRefusal(jshopOrder $order, $waitForWindow = false)
     {
         $paynetId = (string) $order->paynet_order_id;
 
         if ($paynetId === '' || !in_array((string) $order->transaction_status, array('declined', 'filtered', 'error'), true))
         {
             return false;
+        }
+
+        // The gateway was asked about the order a moment ago (the start stage, just before the card was
+        // sent). With the card the rest of the window is waited out once, so it does not have to be typed
+        // again; otherwise the waiting page brings the customer back to the start stage
+        if (!($waitForWindow ? $this->ownerMayAskAfterWait($order) : $this->ownerMayAsk($order)))
+        {
+            $this->showPaymentStatusUpdater($order, 'start');
+            return true;
         }
 
         $response = $this->attemptStatus($order, $paynetId);
@@ -358,6 +370,20 @@ class pm_payneteasy_sale extends pm_payneteasy_abstract
 
         // The stored status of the payment, kept when the answer is not applied
         $storedStatus = $order->transaction_status;
+
+        // A request without the signature asks the gateway at most once per window for the order. Within
+        // it a payment stored as approved (only a status answer with the amount and currency of the order
+        // stores it, for example the status page a moment before it sent the customer here) finishes the
+        // order as the return of the payment form does; otherwise the customer waits for the next round
+        if (!$this->ownerMayAsk($order))
+        {
+            if ($storedStatus === 'approved')
+            {
+                return array(1, '');
+            }
+
+            return $this->waitForResult($order, $action);
+        }
 
         try
         {
